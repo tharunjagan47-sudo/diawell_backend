@@ -16,7 +16,7 @@ if ($method === "GET") {
 
     try {
         $stmt = $pdo->prepare(
-            "SELECT id, full_name, email, diabetes_type, age, height_cm, weight_kg, 
+            "SELECT id, full_name, email, gender, diabetes_type, age, height_cm, weight_kg, 
                     current_glucose_mg_dl, target_glucose_mg_dl, profile_photo 
              FROM users 
              WHERE id = :id 
@@ -33,6 +33,7 @@ if ($method === "GET") {
             "user_id" => (int) $user["id"],
             "full_name" => $user["full_name"],
             "email" => $user["email"],
+            "gender" => $user["gender"] ?? null,
             "diabetes_type" => $user["diabetes_type"],
             "age" => $user["age"] !== null ? (int) $user["age"] : null,
             "height_cm" => $user["height_cm"] !== null ? (float) $user["height_cm"] : null,
@@ -66,6 +67,7 @@ if ($method === "POST") {
     }
 
     $age = parseNumericValue($data["age"] ?? null);
+    $gender = isset($data["gender"]) ? trim((string) $data["gender"]) : "";
     $height = parseNumericValue($data["height_cm"] ?? $data["height"] ?? null);
     $weight = parseNumericValue($data["weight_kg"] ?? $data["weight"] ?? null);
     $current_glucose = parseNumericValue($data["current_glucose_mg_dl"] ?? $data["current_glucose"] ?? null);
@@ -114,6 +116,7 @@ if ($method === "POST") {
         $stmt = $pdo->prepare(
             "UPDATE users SET
                 diabetes_type = :diabetes_type,
+                gender = COALESCE(NULLIF(:gender, ''), gender),
                 age = :age,
                 height_cm = :height,
                 weight_kg = :weight,
@@ -124,6 +127,7 @@ if ($method === "POST") {
 
         $stmt->execute([
             ":diabetes_type" => $diabetes_type,
+            ":gender" => $gender,
             ":age" => (int) $age,
             ":height" => (float) $height,
             ":weight" => (float) $weight,
@@ -135,6 +139,7 @@ if ($method === "POST") {
         respond(true, "Patient profile details saved successfully.", 200, [
             "user_id" => $userId,
             "diabetes_type" => $diabetes_type,
+            "gender" => $gender !== "" ? $gender : null,
             "age" => (int) $age,
             "height_cm" => (float) $height,
             "weight_kg" => (float) $weight,
