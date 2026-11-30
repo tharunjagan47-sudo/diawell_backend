@@ -16,7 +16,7 @@ $today = date("Y-m-d");
 try {
     // 1. User profile
     $userStmt = $pdo->prepare(
-        "SELECT id, full_name, email, diabetes_type, current_glucose_mg_dl, target_glucose_mg_dl, 
+        "SELECT id, full_name, email, diabetes_type, age, gender, current_glucose_mg_dl, target_glucose_mg_dl, 
                 target_fasting_glucose, target_postmeal_glucose, profile_photo, profile_pic 
          FROM users 
          WHERE id = :id 
@@ -307,6 +307,8 @@ try {
         "profile" => [
             "name" => $user["full_name"],
             "diabetes_type" => $user["diabetes_type"] ?? "Type 2",
+            "age" => isset($user["age"]) && $user["age"] !== null ? (int)$user["age"] : null,
+            "gender" => $user["gender"] ?? null,
             "photo_url" => $photoUrl,
             "profile_pic" => $user["profile_pic"] ?? null
         ],
