@@ -89,7 +89,7 @@ $upcomingCount = 0;
 try {
     $stmt = $pdo->prepare(
         "SELECT id, user_id, name, dose, reminder_time, reminder_date, timing, frequency, status, notes,
-                therapeutic_class, manufacturer, primary_ingredient, packaging, dosage_form, is_active, created_at
+                therapeutic_class, manufacturer, primary_ingredient, packaging, dosage_form, is_active, created_at, updated_at
          FROM medications
          WHERE user_id = :user_id
            AND (
@@ -102,8 +102,23 @@ try {
     $stmt->execute([":user_id" => $userId, ":date" => $selectedDate]);
     $meds = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
 
+    $todayDate = date("Y-m-d");
+    $resetIds = [];
+
     foreach ($meds as $row) {
         $status = ucfirst(strtolower(trim($row["status"] ?? "Upcoming")));
+        $isDaily = strtolower(trim((string) ($row["frequency"] ?? ""))) === "daily";
+        $lastActionDate = !empty($row["updated_at"])
+            ? date("Y-m-d", strtotime($row["updated_at"]))
+            : ($row["reminder_date"] ?? $selectedDate);
+
+        // Daily reminders reset to Upcoming automatically on any new day after Taken/Skipped/Missed/Snoozed
+        if ($isDaily && $status !== "Upcoming" && $selectedDate > $lastActionDate) {
+            $status = "Upcoming";
+            if ($selectedDate === $todayDate) {
+                $resetIds[] = (int) $row["id"];
+            }
+        }
         if ($status === "Taken") {
             $takenCount++;
             $statusColor = "#2E7D32";
@@ -148,6 +163,12 @@ try {
             "packaging" => $row["packaging"] ?? "",
             "dosage_form" => $row["dosage_form"] ?? "Tablet"
         ];
+    }
+
+    if (!empty($resetIds)) {
+        $placeholders = implode(",", array_fill(0, count($resetIds), "?"));
+        $resetStmt = $pdo->prepare("UPDATE medications SET status = 'Upcoming' WHERE user_id = ? AND id IN ($placeholders)");
+        $resetStmt->execute(array_merge([$userId], $resetIds));
     }
 } catch (Exception $e) {
     error_log("Medications query fallback: " . $e->getMessage());
