@@ -86,18 +86,17 @@ if (empty($imageBase64)) {
 // Vision model: qwen2.5vl:3b (single-pass, zero model swapping)
 $modelName = "qwen2.5vl:3b";
 
-$tightPrompt = "You are an expert Indian and international clinical nutritionist analyzing a meal photo. " .
-    "Carefully distinguish Indian dishes by shape, texture, and sides: " .
-    "Idli (round white steamed cakes) vs Appam vs Dhokla (yellow spongy squares); " .
-    "Dosa (thin crisp crepe, rolled or folded) vs Uttapam (thick savory pancake) vs Chapati/Roti (soft round wheat flatbread) vs Naan (oval tandoor bread) vs Parotta/Paratha (flaky layered) vs Poori (puffed fried bread); " .
-    "Sambar (orange-brown lentil-veg stew) vs Rasam (thin pepper-tomato soup) vs Dal (yellow lentils) vs Curry/Masala gravy; " .
-    "Biryani (spiced long-grain rice with meat/egg/veg) vs Curd Rice vs Pongal vs Upma vs Poha; " .
-    "Vada (donut-shaped fritter) vs Samosa vs Pakora. " .
-    "Identify ALL visible foods and realistic portion sizes, and compute realistic nutrition totals. " .
-    "Return ONLY valid JSON with keys: " .
-    "dish_name (string), meal_type (Breakfast|Lunch|Snack|Dinner), calories (int), protein_g (int), carbs_g (int), fat_g (int), fiber_g (int), " .
-    "health_score (int 1-10 for diabetes), health_reason (short 1-line diabetic advice), " .
-    "items (array of {name: string, portion: string, calories: int, carbs_g: float, protein_g: float, fat_g: float, fiber_g: float}).";
+$tightPrompt = "Look closely at this food photo and identify the exact dish variety shown (for example: Masala Dosa with Sambar & Chutney, 2 Steamed Idlis with Vada & Sambar, Chicken Biryani, 2 Chapatis with Dal & Sabzi, Punjabi Samosa, Pizza, Burger, Caesar Salad). " .
+    "Be specific, never say just 'Indian Breakfast' or 'Food'. " .
+    "Count pieces if visible and distinguish carefully by shape and texture: Idli (round white steamed cakes) vs Vada (donut-shaped fritter) vs Dosa (thin crisp crepe) vs Uttapam (thick pancake) vs Chapati/Roti (soft round wheat flatbread) vs Naan (oval tandoor bread) vs Parotta (flaky layered) vs Poori (puffed fried bread). " .
+    "Estimate realistic calories and macros for the exact serving shown where calories is close to (protein_g*4 + carbs_g*4 + fat_g*9). " .
+    "Reply ONLY with JSON using these exact keys: " .
+    "dish_name (specific name of the dish), " .
+    "visible_items (comma-separated list of distinct visible foods with portions, e.g. '2 Idlis, 1 bowl Sambar, Coconut Chutney'), " .
+    "meal_type (Breakfast, Lunch, Snack, or Dinner), " .
+    "calories (integer kcal), protein_g (integer), carbs_g (integer), fat_g (integer), fiber_g (integer), " .
+    "health_score (integer 1 to 10 for diabetes), " .
+    "health_reason (one short sentence for a diabetic patient).";
 
 $payload = [
     "model" => $modelName,
@@ -108,8 +107,9 @@ $payload = [
     "keep_alive" => "30m",
     "options" => [
         "temperature" => 0.1,
-        "num_predict" => 420,
-        "num_ctx" => 2048
+        "repeat_penalty" => 1.15,
+        "num_predict" => 240,
+        "num_ctx" => 1536
     ]
 ];
 
@@ -223,9 +223,25 @@ if ($calories <= 20 || ($carbs === 0 && $protein === 0 && $fat === 0)) {
     if ($fiber === 0) $fiber = $ref[4];
 }
 
+// Reconcile extreme macro vs calorie hallucinations using Atwater energy (4*P + 4*C + 9*F)
+$macroCal = (4 * $protein) + (4 * $carbs) + (9 * $fat);
+if ($calories > 40 && $macroCal > 0) {
+    if ($macroCal > ($calories * 1.35) || $macroCal < ($calories * 0.65)) {
+        $scale = $calories / $macroCal;
+        $protein = max(1, intval(round($protein * $scale)));
+        $carbs = max(1, intval(round($carbs * $scale)));
+        $fat = max(1, intval(round($fat * $scale)));
+    }
+} elseif ($calories <= 40 && $macroCal > 40) {
+    $calories = intval(round($macroCal));
+}
+
 $healthScore = isset($parsed["health_score"]) ? intval($parsed["health_score"]) : 7;
 if (preg_match('/"health_score"\s*:\s*(\d+)/i', $cleanJson, $m)) {
     $healthScore = intval($m[1]);
+}
+if ($healthScore > 10) {
+    $healthScore = intval(round($healthScore / 10));
 }
 if ($healthScore < 1) $healthScore = 1;
 if ($healthScore > 10) $healthScore = 10;
@@ -235,15 +251,19 @@ if ($healthReason === "" && preg_match('/"health_reason"\s*:\s*"([^"]+)"/i', $cl
     $healthReason = trim($m[1]);
 }
 if ($healthReason === "") {
-    $healthReason = "$dishName prepared with moderate glycemic impact.";
+    $healthReason = "$dishName with balanced portions for steady glycemic control.";
 }
 
 $subItems = [];
+$seenNames = [];
 if (!empty($parsed["items"]) && is_array($parsed["items"])) {
     foreach ($parsed["items"] as $it) {
         if (!is_array($it)) continue;
         $itName = trim($it["name"] ?? "");
         if ($itName === "") continue;
+        $key = strtolower($itName);
+        if (isset($seenNames[$key])) continue;
+        $seenNames[$key] = true;
         $subItems[] = [
             "name" => $itName,
             "portion" => trim($it["portion"] ?? "1 serving"),
@@ -253,6 +273,40 @@ if (!empty($parsed["items"]) && is_array($parsed["items"])) {
             "fat_g" => floatval($it["fat_g"] ?? 0),
             "fiber_g" => floatval($it["fiber_g"] ?? 0)
         ];
+    }
+}
+
+$visibleItemsRaw = isset($parsed["visible_items"]) ? trim((string)$parsed["visible_items"]) : "";
+if ($visibleItemsRaw === "" && preg_match('/"visible_items"\s*:\s*"([^"]+)"/i', $cleanJson, $m)) {
+    $visibleItemsRaw = trim($m[1]);
+}
+if (empty($subItems) && $visibleItemsRaw !== "") {
+    $parts = array_values(array_filter(array_map('trim', explode(',', $visibleItemsRaw)), function ($v) {
+        return $v !== "";
+    }));
+    $parts = array_slice($parts, 0, 5);
+    $count = count($parts);
+    if ($count > 0) {
+        $weights = [];
+        for ($i = 0; $i < $count; $i++) {
+            $weights[] = ($i === 0) ? 2.0 : 1.0;
+        }
+        $wSum = array_sum($weights);
+        $remCal = $calories;
+        foreach ($parts as $idx => $partText) {
+            $ratio = $weights[$idx] / $wSum;
+            $itemCal = ($idx === $count - 1) ? max(10, $remCal) : max(10, intval(round($calories * $ratio)));
+            $remCal -= $itemCal;
+            $subItems[] = [
+                "name" => $partText,
+                "portion" => "1 serving",
+                "calories" => $itemCal,
+                "carbs_g" => round($carbs * $ratio, 1),
+                "protein_g" => round($protein * $ratio, 1),
+                "fat_g" => round($fat * $ratio, 1),
+                "fiber_g" => round($fiber * $ratio, 1)
+            ];
+        }
     }
 }
 
