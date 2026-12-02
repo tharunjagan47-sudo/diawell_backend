@@ -47,12 +47,19 @@ try {
         $queryParams["diet_type"] = $dietType;
     }
 
-    if (function_exists('curl_init')) {
+    $pythonAlive = false;
+    $sock = @stream_socket_client("tcp://127.0.0.1:8001", $errno, $errstr, 0.15);
+    if ($sock !== false) {
+        fclose($sock);
+        $pythonAlive = true;
+    }
+
+    if ($pythonAlive && function_exists('curl_init')) {
         $ch = curl_init($pythonServiceUrl . "/search?" . http_build_query($queryParams));
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 4,
-            CURLOPT_CONNECTTIMEOUT => 2
+            CURLOPT_TIMEOUT => 3,
+            CURLOPT_CONNECTTIMEOUT_MS => 300
         ]);
         $responseBody = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -160,6 +167,22 @@ try {
                     continue;
                 }
 
+                // Categorize CSV dishes accurately so Breakfast/Lunch/Snack/Dinner filter pills work
+                $dishCat = "Lunch/Dinner";
+                if (preg_match('/\b(idli|dosa|upma|poha|pongal|paratha|parantha|puri|poori|oat|omelette|egg|toast|sandwich|chilla|uttapam|appam|thepla)\b/i', $nameLower)) {
+                    $dishCat = "Breakfast";
+                } elseif (preg_match('/\b(samosa|vada|pakora|chaat|sundal|biscuit|cookie|cutlet|roll|puff|tea|chai|coffee|shake|juice|lassi|halwa|ladoo|barfi|kheer|cake)\b/i', $nameLower)) {
+                    $dishCat = "Snack";
+                } elseif (preg_match('/\b(salad|soup|raita)\b/i', $nameLower)) {
+                    $dishCat = "Lunch/Dinner/Snack";
+                }
+
+                // Filter by category if not All
+                if ($category !== "" && strcasecmp($category, "All") !== 0 && stripos($dishCat, $category) === false) {
+                    $itemId++;
+                    continue;
+                }
+
                 // Filter by diet type
                 if ($dietType !== "") {
                     if (stripos($dietType, "non") === false && stripos($dietType, "veg") !== false && $dishDietType === "Non-Vegetarian") {
@@ -183,7 +206,7 @@ try {
                 $matchedDishes[] = [
                     "id" => $itemId,
                     "title" => $name,
-                    "category" => "Lunch/Dinner",
+                    "category" => $dishCat,
                     "diet_type" => $dishDietType,
                     "is_user_preference" => $isPreferred,
                     "preference_tag" => $isPreferred ? "{$dishDietType} • your preference" : $dishDietType,

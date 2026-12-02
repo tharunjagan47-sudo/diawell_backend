@@ -77,13 +77,20 @@ function respondWithFoodDetails($food, $foodId, $dishName) {
 // -------------------------------------------------------------
 // 1. Try querying the Python AI Microservice by ID or Name
 // -------------------------------------------------------------
-if (function_exists('curl_init')) {
+$pythonAlive = false;
+$sock = @stream_socket_client("tcp://127.0.0.1:8001", $errno, $errstr, 0.15);
+if ($sock !== false) {
+    fclose($sock);
+    $pythonAlive = true;
+}
+
+if ($pythonAlive && function_exists('curl_init')) {
     if ($foodId >= 1000) {
         $ch = curl_init($pythonServiceUrl . "/food/id/" . $foodId);
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 4,
-            CURLOPT_CONNECTTIMEOUT => 2
+            CURLOPT_TIMEOUT => 3,
+            CURLOPT_CONNECTTIMEOUT_MS => 300
         ]);
         $responseBody = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -92,7 +99,10 @@ if (function_exists('curl_init')) {
         if ($responseBody !== false && $httpCode === 200) {
             $parsed = json_decode($responseBody, true);
             if ($parsed && isset($parsed["success"]) && $parsed["success"] && isset($parsed["data"])) {
-                respondWithFoodDetails($parsed["data"], $foodId, $dishName);
+                $srvTitle = trim($parsed["data"]["title"] ?? $parsed["data"]["dish_name"] ?? "");
+                if ($dishName === "" || strcasecmp($srvTitle, $dishName) === 0) {
+                    respondWithFoodDetails($parsed["data"], $foodId, $dishName);
+                }
             }
         }
     }
@@ -101,8 +111,8 @@ if (function_exists('curl_init')) {
         $ch = curl_init($pythonServiceUrl . "/food/" . rawurlencode($dishName));
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 4,
-            CURLOPT_CONNECTTIMEOUT => 2
+            CURLOPT_TIMEOUT => 3,
+            CURLOPT_CONNECTTIMEOUT_MS => 300
         ]);
         $responseBody = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -142,56 +152,69 @@ if (file_exists($csvPath)) {
         }
 
         $currentId = 1001;
-        $matchedRow = null;
+        $exactIdRow = null;
+        $exactNameRow = null;
+        $partialNameRow = null;
         $nonVegWords = ["chicken", "mutton", "fish", "egg", "prawn", "keema", "meat", "pork", "beef", "shrimp", "seafood"];
+
+        $buildCsvRow = function($row, $id, $name) use ($colMap, $nonVegWords) {
+            $nameLower = strtolower($name);
+            $isNonVeg = false;
+            foreach ($nonVegWords as $w) {
+                if (strpos($nameLower, $w) !== false) {
+                    $isNonVeg = true;
+                    break;
+                }
+            }
+            return [
+                "id" => $id,
+                "dish_name" => $name,
+                "title" => $name,
+                "calories" => isset($colMap["calories"]) && is_numeric($row[$colMap["calories"]]) ? (float)$row[$colMap["calories"]] : 0,
+                "carbs_g" => isset($colMap["carbs"]) && is_numeric($row[$colMap["carbs"]]) ? (float)$row[$colMap["carbs"]] : 0,
+                "protein_g" => isset($colMap["protein"]) && is_numeric($row[$colMap["protein"]]) ? (float)$row[$colMap["protein"]] : 0,
+                "fat_g" => isset($colMap["fat"]) && is_numeric($row[$colMap["fat"]]) ? (float)$row[$colMap["fat"]] : 0,
+                "free_sugar_g" => isset($colMap["sugar"]) && is_numeric($row[$colMap["sugar"]]) ? (float)$row[$colMap["sugar"]] : 0,
+                "fibre_g" => isset($colMap["fibre"]) && is_numeric($row[$colMap["fibre"]]) ? (float)$row[$colMap["fibre"]] : 0,
+                "sodium_mg" => isset($colMap["sodium"]) && is_numeric($row[$colMap["sodium"]]) ? (float)$row[$colMap["sodium"]] : 0,
+                "calcium_mg" => isset($colMap["calcium"]) && is_numeric($row[$colMap["calcium"]]) ? (float)$row[$colMap["calcium"]] : 0,
+                "iron_mg" => isset($colMap["iron"]) && is_numeric($row[$colMap["iron"]]) ? (float)$row[$colMap["iron"]] : 0,
+                "vitamin_c_mg" => isset($colMap["vit_c"]) && is_numeric($row[$colMap["vit_c"]]) ? (float)$row[$colMap["vit_c"]] : 0,
+                "folate_ug" => isset($colMap["folate"]) && is_numeric($row[$colMap["folate"]]) ? (float)$row[$colMap["folate"]] : 0,
+                "category" => "Lunch/Dinner",
+                "diet_type" => $isNonVeg ? "Non-Vegetarian" : "Vegetarian",
+                "portion" => "100 g portion basis",
+                "icon" => $isNonVeg ? "🍗" : "🥗"
+            ];
+        };
 
         while (($row = fgetcsv($handle)) !== false) {
             $name = trim($row[$colMap["dish"] ?? 0] ?? "");
             if ($name === "") continue;
 
-            $isMatch = false;
-            if ($foodId > 0 && $currentId === $foodId) {
-                $isMatch = true;
-            } elseif ($dishName !== "" && (strcasecmp($name, $dishName) === 0 || stripos($name, $dishName) !== false)) {
-                $isMatch = true;
-            }
-
-            if ($isMatch) {
-                $nameLower = strtolower($name);
-                $isNonVeg = false;
-                foreach ($nonVegWords as $w) {
-                    if (strpos($nameLower, $w) !== false) {
-                        $isNonVeg = true;
-                        break;
-                    }
+            if ($foodId >= 1001 && $currentId === $foodId) {
+                $exactIdRow = $buildCsvRow($row, $currentId, $name);
+                if ($dishName === "" || strcasecmp($name, $dishName) === 0) {
+                    break;
                 }
-
-                $matchedRow = [
-                    "id" => $currentId,
-                    "dish_name" => $name,
-                    "title" => $name,
-                    "calories" => isset($colMap["calories"]) && is_numeric($row[$colMap["calories"]]) ? (float)$row[$colMap["calories"]] : 0,
-                    "carbs_g" => isset($colMap["carbs"]) && is_numeric($row[$colMap["carbs"]]) ? (float)$row[$colMap["carbs"]] : 0,
-                    "protein_g" => isset($colMap["protein"]) && is_numeric($row[$colMap["protein"]]) ? (float)$row[$colMap["protein"]] : 0,
-                    "fat_g" => isset($colMap["fat"]) && is_numeric($row[$colMap["fat"]]) ? (float)$row[$colMap["fat"]] : 0,
-                    "free_sugar_g" => isset($colMap["sugar"]) && is_numeric($row[$colMap["sugar"]]) ? (float)$row[$colMap["sugar"]] : 0,
-                    "fibre_g" => isset($colMap["fibre"]) && is_numeric($row[$colMap["fibre"]]) ? (float)$row[$colMap["fibre"]] : 0,
-                    "sodium_mg" => isset($colMap["sodium"]) && is_numeric($row[$colMap["sodium"]]) ? (float)$row[$colMap["sodium"]] : 0,
-                    "calcium_mg" => isset($colMap["calcium"]) && is_numeric($row[$colMap["calcium"]]) ? (float)$row[$colMap["calcium"]] : 0,
-                    "iron_mg" => isset($colMap["iron"]) && is_numeric($row[$colMap["iron"]]) ? (float)$row[$colMap["iron"]] : 0,
-                    "vitamin_c_mg" => isset($colMap["vit_c"]) && is_numeric($row[$colMap["vit_c"]]) ? (float)$row[$colMap["vit_c"]] : 0,
-                    "folate_ug" => isset($colMap["folate"]) && is_numeric($row[$colMap["folate"]]) ? (float)$row[$colMap["folate"]] : 0,
-                    "category" => "Lunch/Dinner",
-                    "diet_type" => $isNonVeg ? "Non-Vegetarian" : "Vegetarian",
-                    "portion" => "100 g portion basis",
-                    "icon" => $isNonVeg ? "🍗" : "🥗"
-                ];
-                break;
+            }
+            if ($dishName !== "" && strcasecmp($name, $dishName) === 0 && $exactNameRow === null) {
+                $exactNameRow = $buildCsvRow($row, $currentId, $name);
+            } elseif ($dishName !== "" && stripos($name, $dishName) !== false && $partialNameRow === null) {
+                $partialNameRow = $buildCsvRow($row, $currentId, $name);
             }
             $currentId++;
         }
         fclose($handle);
 
+        $matchedRow = $exactNameRow ?? $exactIdRow ?? $partialNameRow;
+        if ($exactIdRow !== null && $dishName !== "" && strcasecmp($exactIdRow["title"], $dishName) === 0) {
+            $matchedRow = $exactIdRow;
+        } elseif ($exactNameRow !== null) {
+            $matchedRow = $exactNameRow;
+        } elseif ($exactIdRow !== null) {
+            $matchedRow = $exactIdRow;
+        }
         if ($matchedRow !== null) {
             respondWithFoodDetails($matchedRow, $foodId, $dishName);
         }
@@ -202,13 +225,19 @@ if (file_exists($csvPath)) {
 // 3. Query MySQL food_items table (database-seeded dishes)
 // -------------------------------------------------------------
 try {
-    if ($foodId > 0 && $foodId < 1000) {
+    $food = null;
+    if ($dishName !== "") {
+        $stmt = $pdo->prepare("SELECT * FROM food_items WHERE name = :exact LIMIT 1");
+        $stmt->execute([":exact" => $dishName]);
+        $food = $stmt->fetch();
+        if (!$food) {
+            $stmt = $pdo->prepare("SELECT * FROM food_items WHERE name LIKE :name LIMIT 1");
+            $stmt->execute([":name" => "%" . $dishName . "%"]);
+            $food = $stmt->fetch();
+        }
+    } elseif ($foodId > 0 && $foodId < 1000) {
         $stmt = $pdo->prepare("SELECT * FROM food_items WHERE id = :id LIMIT 1");
         $stmt->execute([":id" => $foodId]);
-        $food = $stmt->fetch();
-    } elseif ($dishName !== "") {
-        $stmt = $pdo->prepare("SELECT * FROM food_items WHERE name LIKE :name LIMIT 1");
-        $stmt->execute([":name" => "%" . $dishName . "%"]);
         $food = $stmt->fetch();
     } elseif ($category !== "") {
         $stmt = $pdo->prepare("SELECT * FROM food_items WHERE category LIKE :cat LIMIT 1");
