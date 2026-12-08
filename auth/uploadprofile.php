@@ -180,8 +180,7 @@ if ($method === "POST") {
             ":id" => $userId
         ]);
 
-        $host = $_SERVER["HTTP_HOST"] ?? "127.0.0.1";
-        $photoFullUrl = "http://" . $host . "/DiaWell_backend/" . $photoRelPath;
+        $photoFullUrl = getProfilePhotoUrl($photoRelPath);
 
         respond(true, "Profile photo uploaded successfully.", 200, [
             "user_id" => (int) $userId,
