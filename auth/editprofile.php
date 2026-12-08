@@ -23,11 +23,9 @@ if ($method === "GET") {
             respond(false, "User not found.", 404);
         }
 
-        $photoUrl = null;
-        if (!empty($user["profile_photo"])) {
-            $host = $_SERVER["HTTP_HOST"] ?? "127.0.0.1";
-            $photoUrl = "http://" . $host . "/DiaWell_backend/" . ltrim($user["profile_photo"], "/");
-        }
+        $photoUrl = !empty($user["profile_photo"])
+            ? getProfilePhotoUrl($user["profile_photo"])
+            : null;
 
         respond(true, "Profile details retrieved successfully.", 200, [
             "user_id" => (int) $user["id"],
@@ -155,11 +153,9 @@ if ($method === "POST" || $method === "PUT") {
             $update->execute($params);
         }
 
-        $photoUrl = null;
-        if (!empty($currentUser["profile_photo"])) {
-            $host = $_SERVER["HTTP_HOST"] ?? "127.0.0.1";
-            $photoUrl = "http://" . $host . "/DiaWell_backend/" . ltrim($currentUser["profile_photo"], "/");
-        }
+        $photoUrl = !empty($currentUser["profile_photo"])
+            ? getProfilePhotoUrl($currentUser["profile_photo"])
+            : null;
 
         respond(true, "Profile updated successfully.", 200, [
             "user_id" => $userId,
