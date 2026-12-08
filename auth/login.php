@@ -43,10 +43,9 @@ try {
     $_SESSION["user_name"] = $user["full_name"];
 
     // Format photo URL if present
-    $profilePhotoUrl = null;
-    if (!empty($user["profile_photo"])) {
-        $profilePhotoUrl = "http://" . $_SERVER["HTTP_HOST"] . "/DiaWell_backend/" . ltrim($user["profile_photo"], "/");
-    }
+    $profilePhotoUrl = !empty($user["profile_photo"])
+        ? getProfilePhotoUrl($user["profile_photo"])
+        : null;
 
     $isProfileCompleted = !empty($user["diabetes_type"]);
 
