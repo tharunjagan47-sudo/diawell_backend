@@ -183,15 +183,17 @@ try {
     }
     $streakBadge = ($streakDays > 0) ? "🔥 {$streakDays} Day Logging Streak" : "⚡ Start your streak today";
 
-    // 6. Calculate 7-day weekly progress (days with either glucose or meal logs)
+    // 6. Calculate current week (Monday to Sunday) progress (days with either glucose or meal logs)
+    $weekStart = date("Y-m-d", strtotime("monday this week", strtotime($today)));
+    $weekEnd = date("Y-m-d", strtotime("sunday this week", strtotime($today)));
     $wStmt = $pdo->prepare(
         "SELECT COUNT(DISTINCT d) FROM (
-            SELECT reading_date AS d FROM glucose_readings WHERE user_id = :uid AND reading_date >= DATE_SUB(:today, INTERVAL 6 DAY)
+            SELECT reading_date AS d FROM glucose_readings WHERE user_id = :uid AND reading_date BETWEEN :week_start AND :week_end
             UNION
-            SELECT log_date AS d FROM food_logs WHERE user_id = :uid AND log_date >= DATE_SUB(:today, INTERVAL 6 DAY)
+            SELECT log_date AS d FROM food_logs WHERE user_id = :uid AND log_date BETWEEN :week_start AND :week_end
         ) t"
     );
-    $wStmt->execute([":uid" => $userId, ":today" => $today]);
+    $wStmt->execute([":uid" => $userId, ":week_start" => $weekStart, ":week_end" => $weekEnd]);
     $weeklyDays = (int) $wStmt->fetchColumn();
 
     $weeklyProgressVal = "{$weeklyDays}/7 Days";

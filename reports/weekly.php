@@ -11,8 +11,10 @@ if (!$userId) {
     respond(false, "User not specified. Please provide user_id or log in.", 401);
 }
 
-$endDate = trim($_GET["end_date"] ?? date("Y-m-d"));
-$startDate = date("Y-m-d", strtotime($endDate . " -6 days"));
+$refDate = trim($_GET["end_date"] ?? date("Y-m-d"));
+$refTs = strtotime($refDate) ?: time();
+$startDate = date("Y-m-d", strtotime("monday this week", $refTs));
+$endDate = date("Y-m-d", strtotime("sunday this week", $refTs));
 
 try {
     // 1. Glucose readings in 7-day window
