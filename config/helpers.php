@@ -50,7 +50,7 @@ if (session_status() === PHP_SESSION_NONE) {
 // Enable CORS for mobile apps, emulators, and Postman
 header("Access-Control-Allow-Origin: *");
 header("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-User-Id");
+header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-User-Id, ngrok-skip-browser-warning");
 header("Content-Type: application/json; charset=UTF-8");
 
 // Handle preflight OPTIONS request
