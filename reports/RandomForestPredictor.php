@@ -271,6 +271,59 @@ class RandomForestPredictor
         $driverSummary = implode("; ", $keyDrivers);
         $note = "Native Random Forest Ensemble ({$confidencePct}% confidence) classifies this period as {$riskLevel}. Projected 7-day average glucose is {$pred7dGlucose} mg/dL (est. eHbA1c {$pred7dEhba1c}%). Key drivers: {$driverSummary}.";
 
+        if ($avgGlucose < 70.0) {
+            $glucoseInsights = [
+                "Your blood glucose is low (" . round($avgGlucose) . " mg/dL avg) — treat lows promptly and consult your doctor.",
+                "Random Forest forecasts {$pred7dGlucose} mg/dL over the next 7 days; avoid skipping meals.",
+            ];
+        } elseif ($avgGlucose <= 130.0 && $glucoseStd <= 30.0 && $highSpikes < 3) {
+            $glucoseInsights = [
+                "Your blood glucose level is alright (" . round($avgGlucose) . " mg/dL avg, " . round($timeInTarget) . "% in target) — you can maintain this routine.",
+                "Random Forest forecasts a steady 7-day average of {$pred7dGlucose} mg/dL (est. eHbA1c {$pred7dEhba1c}%).",
+            ];
+        } else {
+            $glucoseInsights = [
+                "Your blood glucose is elevated (" . round($avgGlucose) . " mg/dL avg, " . (int) $highSpikes . " spikes >180 mg/dL) — tighter control is needed.",
+                "Random Forest projects {$pred7dGlucose} mg/dL over the next 7 days (SD " . round($glucoseStd, 1) . " mg/dL); review meal & medication timing.",
+            ];
+        }
+
+        if ($medAdherence >= 80.0) {
+            $medicationInsights = [
+                "Your medication adherence is good (" . round($medAdherence) . "% taken) — keep taking doses on schedule.",
+                "Consistent dosing is actively helping keep your 7-day glucose forecast stable.",
+            ];
+        } else {
+            $medicationInsights = [
+                "Your medication adherence is low (" . round($medAdherence) . "% taken, below 80% target) — missed doses are raising your risk.",
+                "Set daily reminders to improve adherence and lower your projected 7-day glucose.",
+            ];
+        }
+
+        if ($highCarbMeals < 2 && $avgDailyCarbs <= 180.0) {
+            $dietInsights = [
+                "Your carbohydrate intake is well balanced (avg " . round($avgDailyCarbs) . "g/day) — you can maintain this diet.",
+                "Low frequency of high-carb meals (" . (int) $highCarbMeals . " meals >60g) supports steady post-meal glucose.",
+            ];
+        } else {
+            $dietInsights = [
+                "Your carbohydrate intake is high (avg " . round($avgDailyCarbs) . "g/day, " . (int) $highCarbMeals . " meals >60g) — reduce refined carbs.",
+                "Swapping high-carb portions for high-fiber vegetables can reduce post-meal glucose spikes.",
+            ];
+        }
+
+        if ($totalActiveMins >= 60.0) {
+            $activityInsights = [
+                "Your physical activity is good (" . round($totalActiveMins) . " mins logged) — keep up this active routine.",
+                "Regular movement is improving insulin sensitivity and supporting your 7-day forecast.",
+            ];
+        } else {
+            $activityInsights = [
+                "Your physical activity is low (" . round($totalActiveMins) . " mins logged) — aim for at least 150 mins/week.",
+                "Adding a 15–20 minute walk after meals can help bring down elevated glucose.",
+            ];
+        }
+
         return [
             "algorithm" => "Native Random Forest Ensemble (100 Trees)",
             "risk_level" => $riskLevel,
@@ -278,6 +331,12 @@ class RandomForestPredictor
             "predicted_7d_avg_glucose" => $pred7dGlucose,
             "predicted_7d_ehba1c" => $pred7dEhba1c,
             "key_drivers" => $keyDrivers,
+            "activity_insights" => [
+                "glucose" => $glucoseInsights,
+                "medication" => $medicationInsights,
+                "diet" => $dietInsights,
+                "activity" => $activityInsights,
+            ],
             "clinical_assessment_note" => $note,
         ];
     }
