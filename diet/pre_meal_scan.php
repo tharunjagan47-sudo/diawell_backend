@@ -47,14 +47,14 @@ if (function_exists("imagecreatefromstring") && function_exists("imagejpeg")) {
         $origW = imagesx($srcImg);
         $origH = imagesy($srcImg);
         $maxDim = max($origW, $origH);
-        if ($maxDim > 768 && $origW > 0 && $origH > 0) {
-            $scale = 768.0 / $maxDim;
+        if ($maxDim > 448 && $origW > 0 && $origH > 0) {
+            $scale = 448.0 / $maxDim;
             $newW = max(1, (int) round($origW * $scale));
             $newH = max(1, (int) round($origH * $scale));
             $dstImg = imagecreatetruecolor($newW, $newH);
             imagecopyresampled($dstImg, $srcImg, 0, 0, 0, 0, $newW, $newH, $origW, $origH);
             ob_start();
-            imagejpeg($dstImg, null, 82);
+            imagejpeg($dstImg, null, 72);
             $rawImgBytes = ob_get_clean();
             imagedestroy($dstImg);
         }
@@ -62,15 +62,17 @@ if (function_exists("imagecreatefromstring") && function_exists("imagejpeg")) {
     }
 }
 $imgB64 = base64_encode($rawImgBytes);
-$prompt = "Analyze this pre-meal food plate image for a diabetic patient. Return ONLY valid JSON with these exact keys: food_items (string), calories (float), carbs_g (float), fiber_g (float), net_carbs_g (float), protein_g (float), fat_g (float), gi_tier (int: 1=Low GI, 2=Medium GI, 3=High GI), desi_plate_swap (concise practical Indian meal swap suggestion).";
+$prompt = "Check if this image clearly shows edible human food or a beverage. If it shows a person/selfie, animal, object, screen, document, empty plate, or non-food, set is_food to false, food_items to 'Not Found', and all numeric fields to 0. Keep desi_plate_swap under 12 words. Return ONLY strict JSON with keys: is_food, food_items, calories, carbs_g, fiber_g, net_carbs_g, protein_g, fat_g, gi_tier (1|2|3), desi_plate_swap.";
 
 $ollamaPayload = json_encode([
     "model" => "qwen2.5vl:3b",
     "stream" => false,
     "format" => "json",
+    "keep_alive" => "30m",
     "options" => [
-        "num_ctx" => 8192,
-        "temperature" => 0.1,
+        "num_ctx" => 2048,
+        "num_predict" => 160,
+        "temperature" => 0.0,
     ],
     "messages" => [
         [
@@ -114,19 +116,41 @@ if (!is_array($parsed)) {
     exit;
 }
 
-$carbs = (float) ($parsed["carbs_g"] ?? 35.0);
-$fiber = (float) ($parsed["fiber_g"] ?? 4.0);
+$isFoodRaw = $parsed["is_food"] ?? false;
+$isFood = ($isFoodRaw === true || strtolower(trim((string) $isFoodRaw)) === "true");
+$foodItems = trim((string) ($parsed["food_items"] ?? ""));
+$invalidNames = ["", "not found", "unspecified", "unknown", "none", "no food", "n/a"];
+
+$calories = (float) ($parsed["calories"] ?? 0.0);
+$carbs = (float) ($parsed["carbs_g"] ?? 0.0);
+$fiber = (float) ($parsed["fiber_g"] ?? 0.0);
+$protein = (float) ($parsed["protein_g"] ?? 0.0);
+$fat = (float) ($parsed["fat_g"] ?? 0.0);
+
+if (
+    !$isFood ||
+    in_array(strtolower($foodItems), $invalidNames, true) ||
+    ($carbs <= 0.0 && $protein <= 0.0 && $fat <= 0.0 && $calories <= 0.0)
+) {
+    http_response_code(422);
+    echo json_encode([
+        "detail" => "Food Not Found (Unspecified Item). Please capture or upload a clear photo of a meal or drink.",
+    ]);
+    exit;
+}
+
 $netCarbs = (float) ($parsed["net_carbs_g"] ?? max(0.0, $carbs - $fiber));
 $gi = max(1, min(3, (int) ($parsed["gi_tier"] ?? 2)));
 
 echo json_encode([
-    "food_items" => (string) ($parsed["food_items"] ?? "Scanned Meal"),
-    "calories" => (float) ($parsed["calories"] ?? 380.0),
+    "is_food" => true,
+    "food_items" => $foodItems,
+    "calories" => $calories,
     "carbs_g" => $carbs,
     "fiber_g" => $fiber,
     "net_carbs_g" => $netCarbs,
-    "protein_g" => (float) ($parsed["protein_g"] ?? 12.0),
-    "fat_g" => (float) ($parsed["fat_g"] ?? 10.0),
+    "protein_g" => $protein,
+    "fat_g" => $fat,
     "gi_tier" => $gi,
-    "desi_plate_swap" => (string) ($parsed["desi_plate_swap"] ?? "Reduce refined carbs by 25% and pair with curd or keerai poriyal."),
+    "desi_plate_swap" => (string) ($parsed["desi_plate_swap"] ?? "Reduce refined carbs and pair with curd or keerai."),
 ]);

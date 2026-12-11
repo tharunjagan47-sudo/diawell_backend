@@ -20,10 +20,28 @@ if (!$userId) {
     respond(false, "Authentication required. Please provide user_id.", 401);
 }
 
+$isFoodParam = $data["is_food"] ?? true;
+$isFoodFlag = !($isFoodParam === false || strtolower(trim((string) $isFoodParam)) === "false" || (string) $isFoodParam === "0");
 $foodItems = trim((string) ($data["food_items"] ?? ""));
 $carbsG = $data["carbs_g"] ?? $data["carbs"] ?? $data["total_carbs"] ?? null;
 $fiberG = (float) ($data["fiber_g"] ?? $data["fiber"] ?? 0.0);
 $netCarbsRaw = $data["net_carbs_g"] ?? ($carbsG !== null ? max(0.0, (float) $carbsG - $fiberG) : null);
+$proteinCheck = (float) ($data["protein_g"] ?? $data["protein"] ?? 0.0);
+$fatCheck = (float) ($data["fat_g"] ?? $data["fat"] ?? 0.0);
+$invalidFoodNames = ["not found", "unspecified", "unknown", "none", "no food", "n/a"];
+
+if (
+    !$isFoodFlag ||
+    in_array(strtolower($foodItems), $invalidFoodNames, true) ||
+    (((float) ($carbsG ?? $netCarbsRaw ?? 0.0) <= 0.0) && $proteinCheck <= 0.0 && $fatCheck <= 0.0)
+) {
+    http_response_code(422);
+    echo json_encode([
+        "status" => "not_food",
+        "message" => "Unspecified item — no edible food detected.",
+    ]);
+    exit;
+}
 
 if ($netCarbsRaw === null || ((float) $netCarbsRaw <= 0.0 && $foodItems !== "")) {
     respond(false, "Missing detected meal macros (net_carbs_g).", 400);

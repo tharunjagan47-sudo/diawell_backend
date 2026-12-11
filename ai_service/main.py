@@ -1075,6 +1075,7 @@ from fastapi import File, UploadFile
 
 
 class PreMealScanResponse(BaseModel):
+    is_food: bool = True
     food_items: str
     calories: float
     carbs_g: float
@@ -1086,6 +1087,16 @@ class PreMealScanResponse(BaseModel):
     desi_plate_swap: str
 
 
+@app.post("/api/vision/warmup", tags=["Vision"])
+async def pre_meal_vision_warmup():
+    try:
+        client = ollama.AsyncClient(host="http://127.0.0.1:11434")
+        await client.generate(model="qwen2.5vl:3b", prompt="", keep_alive="30m")
+        return {"status": "warmed"}
+    except Exception:
+        return {"status": "skipped"}
+
+
 @app.post("/api/vision/pre-meal-scan", response_model=PreMealScanResponse, tags=["Vision"])
 async def pre_meal_vision_scan(image: UploadFile = File(...)):
     import io
@@ -1094,18 +1105,18 @@ async def pre_meal_vision_scan(image: UploadFile = File(...)):
     img_bytes = await image.read()
     with Image.open(io.BytesIO(img_bytes)) as img:
         rgb_img = img.convert("RGB")
-        rgb_img.thumbnail((768, 768), Image.Resampling.LANCZOS)
+        rgb_img.thumbnail((448, 448), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        rgb_img.save(buf, format="JPEG", quality=82)
+        rgb_img.save(buf, format="JPEG", quality=72)
         img_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
     prompt = (
-        "Analyze this pre-meal food plate image for a diabetic patient. "
-        "Return ONLY valid JSON with these exact keys: "
-        "food_items (string), calories (float), carbs_g (float), fiber_g (float), "
-        "net_carbs_g (float), protein_g (float), fat_g (float), "
-        "gi_tier (int: 1=Low GI, 2=Medium GI, 3=High GI), "
-        "desi_plate_swap (concise practical Indian meal swap suggestion, e.g., reducing white rice/biryani portion and pairing with curd, raita, or keerai poriyal)."
+        "Check if this image clearly shows edible human food or a beverage. "
+        "If the photo shows a person/selfie, animal, object, screen, document, empty plate, "
+        "or anything other than edible food/drink, set is_food to false, food_items to 'Not Found', "
+        "and all numeric fields to 0. Keep desi_plate_swap under 12 words. "
+        "Return ONLY strict JSON (no markdown) with keys: "
+        "is_food, food_items, calories, carbs_g, fiber_g, net_carbs_g, protein_g, fat_g, gi_tier (1|2|3), desi_plate_swap."
     )
 
     try:
@@ -1114,34 +1125,54 @@ async def pre_meal_vision_scan(image: UploadFile = File(...)):
             model="qwen2.5vl:3b",
             messages=[{"role": "user", "content": prompt, "images": [img_b64]}],
             format="json",
-            options={"num_ctx": 8192, "temperature": 0.1},
+            keep_alive="30m",
+            options={"num_ctx": 2048, "num_predict": 160, "temperature": 0.0},
         )
         raw = resp["message"]["content"].strip()
         if raw.startswith("```"):
             raw = re.sub(r"^```(?:json)?\s*", "", raw)
             raw = re.sub(r"\s*```$", "", raw)
         parsed = json.loads(raw)
-        carbs = float(parsed.get("carbs_g", 35.0))
-        fiber = float(parsed.get("fiber_g", 4.0))
+
+        is_food_raw = parsed.get("is_food", False)
+        is_food = is_food_raw is True or str(is_food_raw).strip().lower() == "true"
+        food_items = str(parsed.get("food_items", "")).strip()
+        invalid_names = {"", "not found", "unspecified", "unknown", "none", "no food", "n/a"}
+
+        calories = float(parsed.get("calories", 0.0) or 0.0)
+        carbs = float(parsed.get("carbs_g", 0.0) or 0.0)
+        fiber = float(parsed.get("fiber_g", 0.0) or 0.0)
+        protein = float(parsed.get("protein_g", 0.0) or 0.0)
+        fat = float(parsed.get("fat_g", 0.0) or 0.0)
+
+        if (
+            not is_food
+            or food_items.lower() in invalid_names
+            or (carbs <= 0.0 and protein <= 0.0 and fat <= 0.0 and calories <= 0.0)
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Food Not Found (Unspecified Item). Please capture or upload a clear photo of a meal or drink.",
+            )
+
         net_carbs = float(parsed.get("net_carbs_g", max(0.0, carbs - fiber)))
-        gi = int(parsed.get("gi_tier", 2))
-        gi = max(1, min(3, gi))
+        gi = max(1, min(3, int(parsed.get("gi_tier", 2))))
         return PreMealScanResponse(
-            food_items=str(parsed.get("food_items", "Mixed Meal")),
-            calories=float(parsed.get("calories", 380.0)),
+            is_food=True,
+            food_items=food_items,
+            calories=calories,
             carbs_g=carbs,
             fiber_g=fiber,
             net_carbs_g=net_carbs,
-            protein_g=float(parsed.get("protein_g", 12.0)),
-            fat_g=float(parsed.get("fat_g", 10.0)),
+            protein_g=protein,
+            fat_g=fat,
             gi_tier=gi,
             desi_plate_swap=str(
-                parsed.get(
-                    "desi_plate_swap",
-                    "Reduce refined rice/roti portion by 25% and pair with curd, raita, or keerai poriyal.",
-                )
+                parsed.get("desi_plate_swap", "Reduce refined carbs and pair with curd or keerai.")
             ),
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Pre-meal vision scan failed: {exc}")
 
