@@ -1088,8 +1088,16 @@ class PreMealScanResponse(BaseModel):
 
 @app.post("/api/vision/pre-meal-scan", response_model=PreMealScanResponse, tags=["Vision"])
 async def pre_meal_vision_scan(image: UploadFile = File(...)):
+    import io
+    from PIL import Image
+
     img_bytes = await image.read()
-    img_b64 = base64.b64encode(img_bytes).decode("utf-8")
+    with Image.open(io.BytesIO(img_bytes)) as img:
+        rgb_img = img.convert("RGB")
+        rgb_img.thumbnail((768, 768), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        rgb_img.save(buf, format="JPEG", quality=82)
+        img_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
     prompt = (
         "Analyze this pre-meal food plate image for a diabetic patient. "
@@ -1106,8 +1114,12 @@ async def pre_meal_vision_scan(image: UploadFile = File(...)):
             model="qwen2.5vl:3b",
             messages=[{"role": "user", "content": prompt, "images": [img_b64]}],
             format="json",
+            options={"num_ctx": 8192, "temperature": 0.1},
         )
-        raw = resp["message"]["content"]
+        raw = resp["message"]["content"].strip()
+        if raw.startswith("```"):
+            raw = re.sub(r"^```(?:json)?\s*", "", raw)
+            raw = re.sub(r"\s*```$", "", raw)
         parsed = json.loads(raw)
         carbs = float(parsed.get("carbs_g", 35.0))
         fiber = float(parsed.get("fiber_g", 4.0))

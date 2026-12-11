@@ -8,16 +8,33 @@ if ($method !== "POST" && $method !== "GET") {
     respond(false, "Method not allowed. Use POST or GET.", 405);
 }
 
-$data = getRequestData();
+$rawInput = json_decode(file_get_contents("php://input"), true);
+$data = array_merge(
+    $_GET,
+    $_POST,
+    is_array($rawInput) ? $rawInput : [],
+    getRequestData()
+);
 $userId = getUserId($data);
 if (!$userId) {
     respond(false, "Authentication required. Please provide user_id.", 401);
 }
 
-$netCarbsG = (float) ($data["net_carbs_g"] ?? $_GET["net_carbs_g"] ?? 30.0);
-$proteinG = (float) ($data["protein_g"] ?? $_GET["protein_g"] ?? 10.0);
-$fatG = (float) ($data["fat_g"] ?? $_GET["fat_g"] ?? 8.0);
-$giTier = (int) ($data["gi_tier"] ?? $_GET["gi_tier"] ?? 2);
+$foodItems = trim((string) ($data["food_items"] ?? ""));
+$carbsG = $data["carbs_g"] ?? $data["carbs"] ?? $data["total_carbs"] ?? null;
+$fiberG = (float) ($data["fiber_g"] ?? $data["fiber"] ?? 0.0);
+$netCarbsRaw = $data["net_carbs_g"] ?? ($carbsG !== null ? max(0.0, (float) $carbsG - $fiberG) : null);
+
+if ($netCarbsRaw === null || ((float) $netCarbsRaw <= 0.0 && $foodItems !== "")) {
+    respond(false, "Missing detected meal macros (net_carbs_g).", 400);
+}
+
+$netCarbsG = (float) $netCarbsRaw;
+$proteinG = (float) ($data["protein_g"] ?? $data["protein"] ?? 0.0);
+$fatG = (float) ($data["fat_g"] ?? $data["fat"] ?? 0.0);
+$giTier = isset($data["gi_tier"])
+    ? (int) $data["gi_tier"]
+    : ($netCarbsG > 55.0 ? 3 : ($netCarbsG > 30.0 ? 2 : 1));
 $giTier = max(1, min(3, $giTier));
 
 try {
@@ -64,8 +81,7 @@ try {
     $mStmt->execute([":id" => $userId]);
     $medTaken = ((int) $mStmt->fetchColumn() > 0) ? 1 : 0;
 
-    $predictor = new PreMealSpikePredictor();
-    $simulation = $predictor->simulateMealAndWalkBalance([
+    $rfInputs = [
         "baseline_glucose" => $baselineGlucose,
         "net_carbs_g" => $netCarbsG,
         "protein_g" => $proteinG,
@@ -73,10 +89,13 @@ try {
         "gi_tier" => $giTier,
         "med_taken" => $medTaken,
         "bmi" => $bmi,
-    ], $weightKg);
+    ];
+    $predictor = new PreMealSpikePredictor();
+    $simulation = $predictor->simulateMealAndWalkBalance($rfInputs, $weightKg);
 
     respond(true, "Pre-meal spike simulation completed.", 200, [
         "user_id" => (int) $userId,
+        "debug_rf_inputs" => $rfInputs,
         "inputs" => [
             "baseline_glucose" => $baselineGlucose,
             "net_carbs_g" => $netCarbsG,
