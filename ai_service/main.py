@@ -1067,6 +1067,74 @@ def dataset_stats():
 
 
 # =============================================================================
+# PRE-MEAL VISION SCAN ROUTE (qwen2.5vl:3b)
+# =============================================================================
+
+import base64
+from fastapi import File, UploadFile
+
+
+class PreMealScanResponse(BaseModel):
+    food_items: str
+    calories: float
+    carbs_g: float
+    fiber_g: float
+    net_carbs_g: float
+    protein_g: float
+    fat_g: float
+    gi_tier: int
+    desi_plate_swap: str
+
+
+@app.post("/api/vision/pre-meal-scan", response_model=PreMealScanResponse, tags=["Vision"])
+async def pre_meal_vision_scan(image: UploadFile = File(...)):
+    img_bytes = await image.read()
+    img_b64 = base64.b64encode(img_bytes).decode("utf-8")
+
+    prompt = (
+        "Analyze this pre-meal food plate image for a diabetic patient. "
+        "Return ONLY valid JSON with these exact keys: "
+        "food_items (string), calories (float), carbs_g (float), fiber_g (float), "
+        "net_carbs_g (float), protein_g (float), fat_g (float), "
+        "gi_tier (int: 1=Low GI, 2=Medium GI, 3=High GI), "
+        "desi_plate_swap (concise practical Indian meal swap suggestion, e.g., reducing white rice/biryani portion and pairing with curd, raita, or keerai poriyal)."
+    )
+
+    try:
+        client = ollama.AsyncClient(host="http://127.0.0.1:11434")
+        resp = await client.chat(
+            model="qwen2.5vl:3b",
+            messages=[{"role": "user", "content": prompt, "images": [img_b64]}],
+            format="json",
+        )
+        raw = resp["message"]["content"]
+        parsed = json.loads(raw)
+        carbs = float(parsed.get("carbs_g", 35.0))
+        fiber = float(parsed.get("fiber_g", 4.0))
+        net_carbs = float(parsed.get("net_carbs_g", max(0.0, carbs - fiber)))
+        gi = int(parsed.get("gi_tier", 2))
+        gi = max(1, min(3, gi))
+        return PreMealScanResponse(
+            food_items=str(parsed.get("food_items", "Mixed Meal")),
+            calories=float(parsed.get("calories", 380.0)),
+            carbs_g=carbs,
+            fiber_g=fiber,
+            net_carbs_g=net_carbs,
+            protein_g=float(parsed.get("protein_g", 12.0)),
+            fat_g=float(parsed.get("fat_g", 10.0)),
+            gi_tier=gi,
+            desi_plate_swap=str(
+                parsed.get(
+                    "desi_plate_swap",
+                    "Reduce refined rice/roti portion by 25% and pair with curd, raita, or keerai poriyal.",
+                )
+            ),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Pre-meal vision scan failed: {exc}")
+
+
+# =============================================================================
 
 # APPLICATION ENTRYPOINT (DEFAULT PORT 8000)
 
