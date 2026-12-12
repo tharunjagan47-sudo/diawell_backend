@@ -1,19 +1,31 @@
 <?php
-header("Content-Type: application/json; charset=UTF-8");
+require_once __DIR__ . '/pre_meal_http.php';
 
-$ch = curl_init("http://127.0.0.1:11434/api/generate");
-curl_setopt_array($ch, [
-    CURLOPT_POST => true,
-    CURLOPT_POSTFIELDS => json_encode([
-        "model" => "qwen2.5vl:3b",
-        "prompt" => "",
-        "keep_alive" => "30m",
-    ]),
-    CURLOPT_HTTPHEADER => ["Content-Type: application/json"],
-    CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_CONNECTTIMEOUT => 1,
-    CURLOPT_TIMEOUT => 3,
+header("Content-Type: application/json; charset=UTF-8");
+header("Access-Control-Allow-Origin: *");
+
+$visionModel = resolveOllamaVisionModel("qwen2.5vl:3b");
+if ($visionModel === null) {
+    echo json_encode([
+        "status" => "model_missing",
+        "http_code" => 404,
+        "detail" => "Vision model qwen2.5vl:3b not installed. Run: ollama pull qwen2.5vl:3b",
+    ]);
+    exit;
+}
+
+$payload = json_encode([
+    "model" => $visionModel,
+    "stream" => false,
+    "keep_alive" => "30m",
+    "messages" => [],
 ]);
-@curl_exec($ch);
-@curl_close($ch);
-echo json_encode(["status" => "warmed"]);
+
+$res = preMealHttpPost("http://127.0.0.1:11434/api/chat", $payload, "application/json", 20);
+$ok = ($res["body"] !== false && $res["code"] === 200);
+
+echo json_encode([
+    "status" => $ok ? "warmed" : "unavailable",
+    "model" => $visionModel,
+    "http_code" => $res["code"],
+]);
