@@ -1105,9 +1105,10 @@ async def pre_meal_vision_scan(image: UploadFile = File(...)):
     img_bytes = await image.read()
     with Image.open(io.BytesIO(img_bytes)) as img:
         rgb_img = img.convert("RGB")
-        rgb_img.thumbnail((448, 448), Image.Resampling.LANCZOS)
+        if max(rgb_img.size) > 384:
+            rgb_img.thumbnail((384, 384), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        rgb_img.save(buf, format="JPEG", quality=72)
+        rgb_img.save(buf, format="JPEG", quality=80)
         img_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
     prompt = (
@@ -1126,7 +1127,7 @@ async def pre_meal_vision_scan(image: UploadFile = File(...)):
             messages=[{"role": "user", "content": prompt, "images": [img_b64]}],
             format="json",
             keep_alive="30m",
-            options={"num_ctx": 2048, "num_predict": 160, "temperature": 0.0},
+            options={"num_ctx": 768, "num_predict": 115, "temperature": 0.0},
         )
         raw = resp["message"]["content"].strip()
         if raw.startswith("```"):
@@ -1155,26 +1156,50 @@ async def pre_meal_vision_scan(image: UploadFile = File(...)):
                 detail="Food Not Found (Unspecified Item). Please capture or upload a clear photo of a meal or drink.",
             )
 
-        net_carbs = float(parsed.get("net_carbs_g", max(0.0, carbs - fiber)))
-        gi = max(1, min(3, int(parsed.get("gi_tier", 2))))
+        from rf_predictor import calibrate_vision_macros
+        calibrated = calibrate_vision_macros(parsed)
         return PreMealScanResponse(
             is_food=True,
-            food_items=food_items,
-            calories=calories,
-            carbs_g=carbs,
-            fiber_g=fiber,
-            net_carbs_g=net_carbs,
-            protein_g=protein,
-            fat_g=fat,
-            gi_tier=gi,
-            desi_plate_swap=str(
-                parsed.get("desi_plate_swap", "Reduce refined carbs and pair with curd or keerai.")
-            ),
+            food_items=calibrated["food_items"],
+            calories=calibrated["calories"],
+            carbs_g=calibrated["carbs_g"],
+            fiber_g=calibrated["fiber_g"],
+            net_carbs_g=calibrated["net_carbs_g"],
+            protein_g=calibrated["protein_g"],
+            fat_g=calibrated["fat_g"],
+            gi_tier=calibrated["gi_tier"],
+            desi_plate_swap=calibrated["desi_plate_swap"],
         )
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Pre-meal vision scan failed: {exc}")
+
+
+class PreMealSimulateRequest(BaseModel):
+    baseline_glucose: float = 120.0
+    net_carbs_g: float = 30.0
+    protein_g: float = 10.0
+    fat_g: float = 10.0
+    gi_tier: int = 2
+    med_taken: int = 0
+    bmi: float = 26.0
+    weight_kg: float = 65.0
+
+
+@app.post("/api/pre-meal/simulate", tags=["Vision"])
+async def pre_meal_rf_simulate(req: PreMealSimulateRequest):
+    from rf_predictor import simulate_meal_and_walk_rf
+    telemetry = {
+        "baseline_glucose": req.baseline_glucose,
+        "net_carbs_g": req.net_carbs_g,
+        "protein_g": req.protein_g,
+        "fat_g": req.fat_g,
+        "gi_tier": req.gi_tier,
+        "med_taken": req.med_taken,
+        "bmi": req.bmi,
+    }
+    return {"success": True, "simulation": simulate_meal_and_walk_rf(telemetry, req.weight_kg)}
 
 
 # =============================================================================
