@@ -1,4 +1,5 @@
 <?php
+@set_time_limit(200);
 require_once __DIR__ . '/pre_meal_http.php';
 require_once __DIR__ . '/pre_meal_helper.php';
 
@@ -162,7 +163,7 @@ if ($visionModel === null) {
 }
 
 $imgB64 = base64_encode($uploadBytes);
-$prompt = "Analyze this image. If not clearly edible human food or drink, set is_food=false, food_items='Not Found', and numbers=0. Keep desi_plate_swap under 12 words. Reply ONLY strict JSON with keys: is_food, food_items, calories, carbs_g, fiber_g, net_carbs_g, protein_g, fat_g, gi_tier (1|2|3), desi_plate_swap.";
+$prompt = "Identify ONLY the actual edible food or drink clearly visible in this image and realistic portion macros. Do NOT guess unseen items or force any cuisine. If not edible food/drink (person, hand, object, document, empty plate), set is_food=false, food_items='Not Found', and numbers=0. Keep desi_plate_swap under 12 words. Reply ONLY strict JSON with keys: is_food, food_items, calories, carbs_g, fiber_g, net_carbs_g, protein_g, fat_g, gi_tier (1|2|3), desi_plate_swap.";
 
 $ollamaPayload = json_encode([
     "model" => $visionModel,
@@ -170,8 +171,8 @@ $ollamaPayload = json_encode([
     "stream" => false,
     "keep_alive" => "30m",
     "options" => [
-        "num_ctx" => 768,
-        "num_predict" => 115,
+        "num_ctx" => 2048,
+        "num_predict" => 135,
         "temperature" => 0.0,
     ],
     "messages" => [
@@ -183,7 +184,7 @@ $ollamaPayload = json_encode([
     ],
 ]);
 
-$oRes = preMealHttpPost("http://127.0.0.1:11434/api/chat", $ollamaPayload, "application/json", 75);
+$oRes = preMealHttpPost("http://127.0.0.1:11434/api/chat", $ollamaPayload, "application/json", 180);
 $ollamaResp = $oRes["body"];
 $ollamaErr = $oRes["error"];
 $ollamaCode = $oRes["code"];
