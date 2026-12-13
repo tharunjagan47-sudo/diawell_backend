@@ -1127,7 +1127,7 @@ async def pre_meal_vision_scan(image: UploadFile = File(...)):
             messages=[{"role": "user", "content": prompt, "images": [img_b64]}],
             format="json",
             keep_alive="30m",
-            options={"num_ctx": 768, "num_predict": 115, "temperature": 0.0},
+            options={"num_ctx": 2048, "num_predict": 135, "temperature": 0.0},
         )
         raw = resp["message"]["content"].strip()
         if raw.startswith("```"):
