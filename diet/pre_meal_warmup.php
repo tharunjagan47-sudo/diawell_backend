@@ -21,7 +21,7 @@ $payload = json_encode([
     "messages" => [],
 ]);
 
-$res = preMealHttpPost("http://127.0.0.1:11434/api/chat", $payload, "application/json", 20);
+$res = preMealHttpPost("http://127.0.0.1:11434/api/chat", $payload, "application/json", 45);
 $ok = ($res["body"] !== false && $res["code"] === 200);
 
 echo json_encode([
