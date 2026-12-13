@@ -1,4 +1,5 @@
 <?php
+@set_time_limit(200);
 @ini_set("display_errors", "0");
 @ini_set("html_errors", "0");
 header("Access-Control-Allow-Origin: *");
@@ -11,25 +12,20 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "OPTIONS") {
     exit;
 }
 
-// Helper to query Ollama
-function queryOllama(string $endpoint, array $payload, int $timeout = 60): ?array {
-    $ch = curl_init("http://127.0.0.1:11434" . $endpoint);
-    curl_setopt_array($ch, [
-        CURLOPT_POST => true,
-        CURLOPT_POSTFIELDS => json_encode($payload),
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_HTTPHEADER => ["Content-Type: application/json"],
-        CURLOPT_TIMEOUT => $timeout,
-        CURLOPT_CONNECTTIMEOUT => 5
-    ]);
-    $response = curl_exec($ch);
-    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
+require_once __DIR__ . '/../diet/pre_meal_http.php';
 
-    if ($response === false || $httpCode < 200 || $httpCode >= 300) {
+// Helper to query Ollama without relying on XAMPP Apache's php_curl extension
+function queryOllama(string $endpoint, array $payload, int $timeout = 90): ?array {
+    $res = preMealHttpPost(
+        "http://127.0.0.1:11434" . $endpoint,
+        json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+        "application/json",
+        $timeout
+    );
+    if ($res["body"] === false || $res["code"] < 200 || $res["code"] >= 300) {
         return null;
     }
-    return json_decode($response, true);
+    return json_decode($res["body"], true);
 }
 
 $rawInput = file_get_contents("php://input");
@@ -38,19 +34,31 @@ if (empty($rawInput)) {
 }
 $data = json_decode($rawInput, true) ?: [];
 
+$modelName = resolveOllamaVisionModel("qwen2.5vl:3b");
+
 // Fast Pre-Warm Endpoint Support
 if (!empty($data["warmup"]) || !empty($_GET["warmup"]) || !empty($_POST["warmup"])) {
+    if ($modelName === null) {
+        http_response_code(200);
+        echo json_encode([
+            "status" => "model_missing",
+            "success" => false,
+            "message" => "Vision model qwen2.5vl:3b is not installed in Ollama yet."
+        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        exit;
+    }
     $warmPayload = [
-        "model" => "qwen2.5vl:3b",
-        "prompt" => "",
-        "keep_alive" => "30m"
+        "model" => $modelName,
+        "stream" => false,
+        "keep_alive" => "30m",
+        "messages" => []
     ];
-    queryOllama("/api/generate", $warmPayload, 30);
+    $warmRes = queryOllama("/api/chat", $warmPayload, 30);
     http_response_code(200);
     echo json_encode([
-        "status" => "warm",
-        "success" => true,
-        "model" => "qwen2.5vl:3b"
+        "status" => $warmRes !== null ? "warm" : "unavailable",
+        "success" => $warmRes !== null,
+        "model" => $modelName
     ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
 }
@@ -83,38 +91,52 @@ if (empty($imageBase64)) {
     exit;
 }
 
-// Vision model: qwen2.5vl:3b (single-pass, zero model swapping)
-$modelName = "qwen2.5vl:3b";
+// Vision model auto-resolved (prefers qwen2.5vl:3b)
+if ($modelName === null) {
+    http_response_code(502);
+    echo json_encode([
+        "success" => false,
+        "status" => "error",
+        "message" => "Ollama vision model 'qwen2.5vl:3b' is not installed yet. Run 'ollama pull qwen2.5vl:3b'."
+    ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    exit;
+}
 
-$tightPrompt = "Look closely at this food photo and identify the exact dish variety shown (for example: Masala Dosa with Sambar & Chutney, 2 Steamed Idlis with Vada & Sambar, Chicken Biryani, 2 Chapatis with Dal & Sabzi, Punjabi Samosa, Pizza, Burger, Caesar Salad). " .
-    "Be specific, never say just 'Indian Breakfast' or 'Food'. " .
-    "Count pieces if visible and distinguish carefully by shape and texture: Idli (round white steamed cakes) vs Vada (donut-shaped fritter) vs Dosa (thin crisp crepe) vs Uttapam (thick pancake) vs Chapati/Roti (soft round wheat flatbread) vs Naan (oval tandoor bread) vs Parotta (flaky layered) vs Poori (puffed fried bread). " .
-    "Estimate realistic calories and macros for the exact serving shown where calories is close to (protein_g*4 + carbs_g*4 + fat_g*9). " .
-    "Reply ONLY with JSON using these exact keys: " .
-    "dish_name (specific name of the dish), " .
-    "visible_items (comma-separated list of distinct visible foods with portions, e.g. '2 Idlis, 1 bowl Sambar, Coconut Chutney'), " .
+$tightPrompt = "Examine this image objectively and identify ONLY the actual food or beverage clearly visible. " .
+    "Do NOT assume a regional cuisine or guess unseen side dishes. Be specific (e.g., '2 Scrambled Eggs & Whole Wheat Toast', 'Apple & Banana Slices', 'Chicken Biryani with Raita', 'Masala Dosa with Sambar', 'Steamed White Idlis with Chutney', 'Pepperoni Pizza Slice', 'Grilled Chicken Salad', 'Iced Coffee'). Never output vague labels like 'Food', 'Meal', or 'Dish'. " .
+    "Count pieces accurately and estimate realistic total calories and macros matching the visible portion (where calories ~ protein_g*4 + carbs_g*4 + fat_g*9). " .
+    "If the image shows no edible food or drink (e.g., person, room, screen, object, empty plate), set is_food=false, dish_name='Not Found', and numbers=0. " .
+    "Reply ONLY strict JSON with exact keys: " .
+    "is_food (boolean), " .
+    "dish_name (specific visible dish name), " .
+    "visible_items (comma-separated list of distinct visible items with portions), " .
     "meal_type (Breakfast, Lunch, Snack, or Dinner), " .
-    "calories (integer kcal), protein_g (integer), carbs_g (integer), fat_g (integer), fiber_g (integer), " .
-    "health_score (integer 1 to 10 for diabetes), " .
-    "health_reason (one short sentence for a diabetic patient).";
+    "calories (integer), protein_g (integer), carbs_g (integer), fat_g (integer), fiber_g (integer), " .
+    "health_score (integer 1-10 for diabetes), " .
+    "health_reason (one concise diabetic tip).";
 
 $payload = [
     "model" => $modelName,
-    "prompt" => $tightPrompt,
-    "images" => [$imageBase64],
+    "messages" => [
+        [
+            "role" => "user",
+            "content" => $tightPrompt,
+            "images" => [$imageBase64]
+        ]
+    ],
     "format" => "json",
     "stream" => false,
     "keep_alive" => "30m",
     "options" => [
-        "temperature" => 0.1,
-        "repeat_penalty" => 1.15,
-        "num_predict" => 240,
-        "num_ctx" => 1536
+        "temperature" => 0.0,
+        "repeat_penalty" => 1.1,
+        "num_predict" => 220,
+        "num_ctx" => 2048
     ]
 ];
 
-$ollamaResponse = queryOllama("/api/generate", $payload, 90);
-$rawText = trim($ollamaResponse["response"] ?? "");
+$ollamaResponse = queryOllama("/api/chat", $payload, 180);
+$rawText = trim((string) ($ollamaResponse["message"]["content"] ?? $ollamaResponse["response"] ?? ""));
 
 if (empty($rawText)) {
     http_response_code(502);
@@ -154,12 +176,24 @@ if (is_array($parsed) && !empty($parsed["dish_name"])) {
     $dishName = trim($m[1]);
 }
 
-if (empty($dishName)) {
-    http_response_code(502);
+$isFoodRaw = is_array($parsed) ? ($parsed["is_food"] ?? true) : true;
+$isFood = true;
+if (is_bool($isFoodRaw)) {
+    $isFood = $isFoodRaw;
+} elseif (is_string($isFoodRaw)) {
+    $isFood = !in_array(strtolower(trim($isFoodRaw)), ["false", "0", "no"], true);
+}
+
+$dishNameLower = strtolower($dishName);
+if (!$isFood
+    || empty($dishName)
+    || in_array($dishNameLower, ["not found", "none", "unknown", "food", "meal", "dish", "n/a"], true)) {
+    http_response_code(422);
     echo json_encode([
         "success" => false,
-        "status" => "error",
-        "message" => "Unable to parse food identification from model response.",
+        "is_food" => false,
+        "status" => "not_food",
+        "message" => "No edible food detected clearly in this photo. Please photograph an actual meal, fruit, snack, or drink.",
         "raw_response" => $rawText
     ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
