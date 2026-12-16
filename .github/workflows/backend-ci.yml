@@ -35,9 +35,13 @@ jobs:
       DB_USER: root
       DB_PASS: ''
       BACKEND_DIR: ${{ github.workspace }}
+      WEB_DIR: ${{ github.workspace }}/external/DiaWell_web
       API_BASE_URL: http://127.0.0.1:8080
       WEB_BASE_URL: http://127.0.0.1:5173
       HEADLESS: 'true'
+      BROWSER: chrome
+      PYTHON_BIN: python
+      PHP_CLI_SERVER_WORKERS: 4
     steps:
       - name: Checkout DiaWell_backend
         uses: actions/checkout@v4
@@ -49,7 +53,6 @@ jobs:
           token: ${{ secrets.MULTI_REPO_TOKEN || github.token }}
       - name: Checkout DiaWell_web (for cross-platform assertions)
         uses: actions/checkout@v4
-        continue-on-error: true
         with:
           repository: tharunjagan47-sudo/DiaWell_web
           path: external/DiaWell_web
@@ -69,16 +72,26 @@ jobs:
           find . -maxdepth 3 -name "*.php" -not -path "./external/*" -print0 | xargs -0 -n1 php -l
           pip install -r ai_service/requirements.txt
           python -m py_compile ai_service/indian_food_vision.py
-      - name: Seed diawell_test & Boot PHP Built-in Server
+      - name: Build DiaWell_web Preview & Seed diawell_test + Boot PHP Server
         run: |
           mkdir -p external/diawell123/testing/reports/logs
           cd external/diawell123/testing && npm ci && npm run seed && cd ../../..
+          cd external/DiaWell_web && npm ci && VITE_API_BASE_URL=http://127.0.0.1:8080 npm run build && cd ../..
           php -S 127.0.0.1:8080 -t . > external/diawell123/testing/reports/logs/backend-ci.log 2>&1 &
-          for i in $(seq 1 20); do curl -sf http://127.0.0.1:8080/diet/explore.php >/dev/null && break; sleep 1; done
+          cd external/DiaWell_web && npx vite preview --port 5173 --host 127.0.0.1 > ../diawell123/testing/reports/logs/web-preview-ci.log 2>&1 &
+          cd ../..
+          for i in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8080/diet/explore.php >/dev/null && curl -sf http://127.0.0.1:5173 >/dev/null; then
+              echo "Backend (8080) & Web Preview (5173) are healthy."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Services failed to become healthy"
+          exit 1
       - name: Execute Backend QA Runner & Generate BACKEND_TEST_REPORT.xlsx
         env:
           DIAWELL_QA_DIR: ${{ github.workspace }}/external/diawell123/testing
-          WEB_DIR: ${{ github.workspace }}/external/DiaWell_web
         run: node scripts/run-backend-qa.js
       - name: Upload Backend QA Excel & HTML Artifacts
         if: always()
