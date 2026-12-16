@@ -75,20 +75,17 @@ jobs:
           cd external/diawell123/testing && npm ci && npm run seed && cd ../../..
           php -S 127.0.0.1:8080 -t . > external/diawell123/testing/reports/logs/backend-ci.log 2>&1 &
           for i in $(seq 1 20); do curl -sf http://127.0.0.1:8080/diet/explore.php >/dev/null && break; sleep 1; done
-      - name: Execute API, Database, Validation, Auth & AI Suites
-        working-directory: external/diawell123/testing
+      - name: Execute Backend QA Runner & Generate BACKEND_TEST_REPORT.xlsx
         env:
+          DIAWELL_QA_DIR: ${{ github.workspace }}/external/diawell123/testing
           WEB_DIR: ${{ github.workspace }}/external/DiaWell_web
-        run: |
-          npm run test:api
-          npm run test:database
-          npm run test:validation
-          npm run test:auth
-          npm run test:ai
-      - name: Upload Backend QA Artifacts
+        run: node scripts/run-backend-qa.js
+      - name: Upload Backend QA Excel & HTML Artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: backend-ci-reports
-          path: external/diawell123/testing/reports/
+          path: |
+            reports/
+            external/diawell123/testing/reports/backend/
           if-no-files-found: ignore

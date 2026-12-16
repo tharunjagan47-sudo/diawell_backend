@@ -5,3 +5,5 @@ ai_service/__pycache__/
 # Database files
 data/meds.db
 *.db
+reports/
+external/
