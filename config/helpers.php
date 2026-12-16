@@ -100,20 +100,17 @@ function getRequestData() {
  * Resolves current user ID from payload, query param, POST, header, or session
  */
 function getUserId($input = []) {
-    if (isset($input["user_id"]) && is_numeric($input["user_id"])) {
-        return (int) $input["user_id"];
-    }
-    if (isset($_GET["user_id"]) && is_numeric($_GET["user_id"])) {
-        return (int) $_GET["user_id"];
-    }
-    if (isset($_POST["user_id"]) && is_numeric($_POST["user_id"])) {
-        return (int) $_POST["user_id"];
-    }
-    if (isset($_SERVER["HTTP_X_USER_ID"]) && is_numeric($_SERVER["HTTP_X_USER_ID"])) {
-        return (int) $_SERVER["HTTP_X_USER_ID"];
-    }
-    if (isset($_SESSION["user_id"]) && is_numeric($_SESSION["user_id"])) {
-        return (int) $_SESSION["user_id"];
+    $candidates = [
+        $input["user_id"] ?? null,
+        $_GET["user_id"] ?? null,
+        $_POST["user_id"] ?? null,
+        $_SERVER["HTTP_X_USER_ID"] ?? null,
+        $_SESSION["user_id"] ?? null,
+    ];
+    foreach ($candidates as $val) {
+        if ($val !== null && is_numeric($val) && (int) $val > 0) {
+            return (int) $val;
+        }
     }
     return null;
 }

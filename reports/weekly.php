@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../config/helpers.php';
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/ml_insights_helper.php';
 
 if ($_SERVER["REQUEST_METHOD"] !== "GET") {
     respond(false, "Method not allowed. Use GET.", 405);
@@ -132,6 +133,34 @@ try {
 
     $weekLabel = date("j", strtotime($startDate)) . "–" . date("j M Y", strtotime($endDate));
 
+    $glucoseStd = computeStdDev($gValues);
+    $highSpikeCount = 0;
+    foreach ($gValues as $gv) {
+        if ((float) $gv > 180.0) {
+            $highSpikeCount++;
+        }
+    }
+    $totalCarbs = 0.0;
+    $highCarbMealsCount = 0;
+    foreach ($foodLogs as $fl) {
+        $c = (float) ($fl["carbs_g"] ?? 0);
+        $totalCarbs += $c;
+        if ($c > 60.0) {
+            $highCarbMealsCount++;
+        }
+    }
+    $mlInsights = fetchReportMlInsights([
+        "avg_glucose" => $avgGlucoseNum ?: 120.0,
+        "glucose_std" => $glucoseStd,
+        "time_in_target_pct" => $inRangePercent,
+        "high_spike_count" => $highSpikeCount,
+        "med_adherence_pct" => $medAdherenceRate,
+        "avg_daily_carbs" => round($totalCarbs / 7.0, 1),
+        "high_carb_meals_count" => $highCarbMealsCount,
+        "total_active_mins" => $activeMins,
+        "bmi" => 24.0,
+    ]);
+
     respond(true, "Weekly report compiled successfully.", 200, [
         "user_id" => $userId,
         "week_label" => $weekLabel,
@@ -160,7 +189,8 @@ try {
             "workout_count" => $workoutCount,
             "summary_label" => $activitySummaryLabel
         ],
-        "chart_data" => $chartPoints
+        "chart_data" => $chartPoints,
+        "ml_insights" => $mlInsights
     ]);
 
 } catch (PDOException $e) {

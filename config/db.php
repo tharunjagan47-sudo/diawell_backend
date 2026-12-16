@@ -1,4 +1,7 @@
 <?php
+if (function_exists('date_default_timezone_set')) {
+    date_default_timezone_set('Asia/Kolkata');
+}
 require_once __DIR__ . '/db_config.php';
 
 $host = $diawellDbConfig["host"];

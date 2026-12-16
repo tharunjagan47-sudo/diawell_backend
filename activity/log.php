@@ -14,7 +14,12 @@ if (!$userId) {
 }
 
 $activity_type = trim($data["activity_type"] ?? $data["type"] ?? "Walking");
-$duration_mins = (int) parseNumericValue($data["duration_mins"] ?? $data["durationMins"] ?? 30);
+$hasDuration = array_key_exists("duration_mins", $data) || array_key_exists("durationMins", $data);
+$rawDuration = $hasDuration ? parseNumericValue($data["duration_mins"] ?? $data["durationMins"]) : 30;
+if ($rawDuration === null || (int) $rawDuration <= 0 || (int) $rawDuration > 1440) {
+    respond(false, "Please enter a valid workout duration between 1 and 1440 minutes.", 400);
+}
+$duration_mins = (int) $rawDuration;
 $distance_km = parseNumericValue($data["distance_km"] ?? $data["distanceKm"] ?? 0.0);
 $calories_kcal = (int) parseNumericValue($data["calories_kcal"] ?? $data["caloriesKcal"] ?? $data["calories"] ?? 0);
 $glucose_before = parseNumericValue($data["glucose_before"] ?? $data["glucoseBefore"] ?? null);

@@ -31,6 +31,11 @@ if ($rawBytes === false || strlen($rawBytes) < 100) {
     echo json_encode(["detail" => "Uploaded image is empty or corrupted."]);
     exit;
 }
+if (function_exists("getimagesizefromstring") && @getimagesizefromstring($rawBytes) === false) {
+    http_response_code(400);
+    echo json_encode(["detail" => "Uploaded file is not a valid image (JPEG/PNG/WEBP required)."]);
+    exit;
+}
 
 $rawUserId = $_POST["user_id"] ?? $_GET["user_id"] ?? ($_SERVER["HTTP_X_USER_ID"] ?? null);
 $userId = is_numeric($rawUserId) && (int) $rawUserId > 0 ? (int) $rawUserId : 0;

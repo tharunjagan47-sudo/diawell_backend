@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../config/helpers.php';
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../reports/ml_insights_helper.php';
 
 /**
  * Shared patient clinical report builder for JSON exports, PDF generation, and CSV downloads.
@@ -316,38 +317,75 @@ function buildAndRespondPatientReport(PDO $pdo): void {
 
         // Optional direct raw CSV stream ONLY when explicitly requested via ?raw=1&format=csv
         if ($rawDownload && $format === "csv") {
+            $csvSafe = static function ($cell) {
+                $s = (string) ($cell ?? "");
+                if ($s !== "" && !is_numeric($s) && preg_match('/^[=+\-@\t\r]/', $s)) {
+                    return "'" . $s;
+                }
+                return $s;
+            };
             header("Content-Type: text/csv");
             header("Content-Disposition: attachment; filename=\"DiaWell_Report_User_{$userId}_" . date("Ymd") . ".csv\"");
             $output = fopen("php://output", "w");
             fputcsv($output, ["=== DiaWell Clinical Health Report ==="]);
-            fputcsv($output, ["Patient", $patientProfile["name"], "Diabetes Type", $patientProfile["diabetes_type"], "Period", $periodLabel]);
+            fputcsv($output, ["Patient", $csvSafe($patientProfile["name"]), "Diabetes Type", $csvSafe($patientProfile["diabetes_type"]), "Period", $csvSafe($periodLabel)]);
             fputcsv($output, []);
             fputcsv($output, ["=== Blood Glucose Logs ==="]);
             fputcsv($output, ["Logged At", "Reading (mg/dL)", "Test Type", "Status", "Notes"]);
             foreach ($glucoseLogs as $g) {
-                fputcsv($output, [$g["logged_at"], $g["reading"], $g["test_type"], $g["status"], $g["notes"]]);
+                fputcsv($output, [$g["logged_at"], $g["reading"], $csvSafe($g["test_type"]), $csvSafe($g["status"]), $csvSafe($g["notes"])]);
             }
             fputcsv($output, []);
             fputcsv($output, ["=== Medications ==="]);
             fputcsv($output, ["Medicine", "Dosage", "Frequency", "Time", "Meal Timing", "Status"]);
             foreach ($medLogs as $m) {
-                fputcsv($output, [$m["medicine_name"], $m["dosage"], $m["frequency"], $m["reminder_time"], $m["meal_timing"], $m["status"]]);
+                fputcsv($output, [$csvSafe($m["medicine_name"]), $csvSafe($m["dosage"]), $csvSafe($m["frequency"]), $m["reminder_time"], $csvSafe($m["meal_timing"]), $csvSafe($m["status"])]);
             }
             fputcsv($output, []);
             fputcsv($output, ["=== Diet & Nutrition Logs ==="]);
             fputcsv($output, ["Logged At", "Meal Type", "Food Items", "Calories (kcal)", "Carbs (g)"]);
             foreach ($foodLogs as $f) {
-                fputcsv($output, [$f["logged_at"], $f["meal_type"], $f["food_items"], $f["calories"], $f["carbs"]]);
+                fputcsv($output, [$f["logged_at"], $csvSafe($f["meal_type"]), $csvSafe($f["food_items"]), $f["calories"], $f["carbs"]]);
             }
             fputcsv($output, []);
             fputcsv($output, ["=== Physical Activity Logs ==="]);
             fputcsv($output, ["Logged At", "Activity", "Duration (mins)", "Calories Burned", "MET"]);
             foreach ($activityLogs as $a) {
-                fputcsv($output, [$a["logged_at"], $a["activity_name"], $a["duration_mins"], $a["calories_burned"], $a["met_value"]]);
+                fputcsv($output, [$a["logged_at"], $csvSafe($a["activity_name"]), $a["duration_mins"], $a["calories_burned"], $a["met_value"]]);
             }
             fclose($output);
             exit;
         }
+
+        $gVals = array_map(static fn($r) => (float) ($r["glucose_value"] ?? 0), $glucoseLogs);
+        $gStd = computeStdDev($gVals);
+        $highSpikes = 0;
+        foreach ($gVals as $gv) {
+            if ($gv > 180.0) {
+                $highSpikes++;
+            }
+        }
+        $highCarbMealsExport = 0;
+        foreach ($foodLogs as $fl) {
+            if ((float) ($fl["carbs_g"] ?? 0) > 60.0) {
+                $highCarbMealsExport++;
+            }
+        }
+        $windowDays = max(1, (int) ($days > 0 ? $days : 30));
+        $hCm = (float) ($user["height_cm"] ?? 0);
+        $wKg = (float) ($user["weight_kg"] ?? 0);
+        $bmiVal = ($hCm > 0 && $wKg > 0) ? round($wKg / pow($hCm / 100.0, 2), 1) : 24.0;
+        $mlInsights = fetchReportMlInsights([
+            "avg_glucose" => $avgGlucose ?? 120.0,
+            "glucose_std" => $gStd,
+            "time_in_target_pct" => $inTargetPercent ?? 0.0,
+            "high_spike_count" => $highSpikes,
+            "med_adherence_pct" => $adherencePercent ?? 100.0,
+            "avg_daily_carbs" => round($totalCarbs / $windowDays, 1),
+            "high_carb_meals_count" => $highCarbMealsExport,
+            "total_active_mins" => $totalActMins ?? 0.0,
+            "bmi" => $bmiVal,
+        ]);
 
         // Standard JSON payload consumed by Android Clinical Report Generator
         respond(true, "Clinical patient report generated successfully.", 200, [
@@ -381,7 +419,8 @@ function buildAndRespondPatientReport(PDO $pdo): void {
             "glucose_readings" => $glucoseLogs,
             "medications" => $medLogs,
             "food_logs" => $foodLogs,
-            "activity_logs" => $activityLogs
+            "activity_logs" => $activityLogs,
+            "ml_insights" => $mlInsights
         ]);
 
     } catch (PDOException $e) {

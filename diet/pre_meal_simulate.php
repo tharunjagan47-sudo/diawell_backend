@@ -28,6 +28,23 @@ if ($userId === null || (int) $userId <= 0) {
 }
 
 $foodItems = trim((string) ($data["food_items"] ?? ""));
+$invalidNames = ["not found", "unspecified", "unknown", "none", "no food", "n/a"];
+
+// Explicit non-food guard (checked before macro guard so 422 is never masked by 400)
+if (
+    (isset($data["is_food"]) && ($data["is_food"] === false || $data["is_food"] === "false" || $data["is_food"] === 0 || $data["is_food"] === "0")) ||
+    in_array(strtolower($foodItems), $invalidNames, true)
+) {
+    http_response_code(422);
+    echo json_encode([
+        "success" => false,
+        "status" => "not_food",
+        "detail" => "No edible food detected in image. Please photograph a meal, snack, or drink.",
+        "message" => "No edible food detected."
+    ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
 $netCarbsRaw = $data["net_carbs_g"] ?? $data["net_carbs"] ?? null;
 $carbsRaw = $data["carbs_g"] ?? $data["carbs"] ?? null;
 $fiberRaw = $data["fiber_g"] ?? $data["fiber"] ?? 0.0;
@@ -47,18 +64,6 @@ if ($netCarbsRaw === null && $proteinG <= 0.0 && $fatG <= 0.0 && $calories <= 0.
 $netCarbsG = max(0.0, parsePreMealFloat($netCarbsRaw ?? 0.0));
 if ($netCarbsG <= 0.0 && $proteinG <= 0.0 && $fatG <= 0.0 && $calories <= 0.0) {
     respond(false, "Detected plate contains zero countable calories or macronutrients.", 400);
-}
-
-// Explicit non-food guard
-if (isset($data["is_food"]) && ($data["is_food"] === false || $data["is_food"] === "false" || $data["is_food"] === 0)) {
-    http_response_code(422);
-    echo json_encode([
-        "success" => false,
-        "status" => "error",
-        "detail" => "No edible food detected in image. Please photograph a meal, snack, or drink.",
-        "message" => "No edible food detected."
-    ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-    exit;
 }
 
 $rawGi = isset($data["gi_tier"]) ? (int) parsePreMealFloat($data["gi_tier"], 2) : null;

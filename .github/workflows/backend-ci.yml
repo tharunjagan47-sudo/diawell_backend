@@ -1,0 +1,94 @@
+name: DiaWell Backend CI & QA Tests
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-ci:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mariadb:10.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: diawell_test
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=5
+    env:
+      CI: 'true'
+      TEST_ENV: test
+      TEST_DB_HOST: 127.0.0.1
+      TEST_DB_PORT: 3306
+      TEST_DB_NAME: diawell_test
+      TEST_DB_USER: root
+      TEST_DB_PASSWORD: ''
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_NAME: diawell_test
+      DB_USER: root
+      DB_PASS: ''
+      BACKEND_DIR: ${{ github.workspace }}
+      API_BASE_URL: http://127.0.0.1:8080
+      WEB_BASE_URL: http://127.0.0.1:5173
+      HEADLESS: 'true'
+    steps:
+      - name: Checkout DiaWell_backend
+        uses: actions/checkout@v4
+      - name: Checkout DiaWell Centralized QA (diawell123/testing)
+        uses: actions/checkout@v4
+        with:
+          repository: tharunjagan47-sudo/tharun
+          path: external/diawell123
+          token: ${{ secrets.MULTI_REPO_TOKEN || github.token }}
+      - name: Checkout DiaWell_web (for cross-platform assertions)
+        uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          repository: tharunjagan47-sudo/DiaWell_web
+          path: external/DiaWell_web
+          token: ${{ secrets.MULTI_REPO_TOKEN || github.token }}
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: pdo_mysql, gd, curl
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Lint All PHP Endpoints & Native RF Predictors
+        run: |
+          find . -maxdepth 3 -name "*.php" -not -path "./external/*" -print0 | xargs -0 -n1 php -l
+          pip install -r ai_service/requirements.txt
+          python -m py_compile ai_service/indian_food_vision.py
+      - name: Seed diawell_test & Boot PHP Built-in Server
+        run: |
+          mkdir -p external/diawell123/testing/reports/logs
+          cd external/diawell123/testing && npm ci && npm run seed && cd ../../..
+          php -S 127.0.0.1:8080 -t . > external/diawell123/testing/reports/logs/backend-ci.log 2>&1 &
+          for i in $(seq 1 20); do curl -sf http://127.0.0.1:8080/diet/explore.php >/dev/null && break; sleep 1; done
+      - name: Execute API, Database, Validation, Auth & AI Suites
+        working-directory: external/diawell123/testing
+        env:
+          WEB_DIR: ${{ github.workspace }}/external/DiaWell_web
+        run: |
+          npm run test:api
+          npm run test:database
+          npm run test:validation
+          npm run test:auth
+          npm run test:ai
+      - name: Upload Backend QA Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-ci-reports
+          path: external/diawell123/testing/reports/
+          if-no-files-found: ignore
