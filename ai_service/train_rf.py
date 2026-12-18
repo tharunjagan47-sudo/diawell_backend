@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
 from sklearn.model_selection import train_test_split
@@ -33,6 +34,102 @@ FEATURE_NAMES = [
 DEFAULT_N_ESTIMATORS = 24
 DEFAULT_MAX_LEAF_NODES = 900
 DEFAULT_MIN_SAMPLES_LEAF = 4
+
+
+def load_indian_meal_and_activity_pools(repo_root: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Loads Indian Food Nutrition CSV (1,014 dishes) & Compendium Walking CSV (203 activities)."""
+    food_candidates = [
+        repo_root / "data" / "Indian_Food_Nutrition_Processed.csv",
+        repo_root / "food dataset" / "Indian_Food_Nutrition_Processed.csv",
+    ]
+    food_path = next((p for p in food_candidates if p.exists()), None)
+    if food_path is None:
+        raise FileNotFoundError("Indian_Food_Nutrition_Processed.csv not found in data/ or food dataset/.")
+    food_df = pd.read_csv(food_path).fillna(0.0)
+
+    carbs = np.clip(food_df["Carbohydrates (g)"].to_numpy(dtype=np.float64), 0.0, 120.0)
+    fiber = np.clip(food_df["Fibre (g)"].to_numpy(dtype=np.float64), 0.0, 40.0)
+    protein = np.clip(food_df["Protein (g)"].to_numpy(dtype=np.float64), 0.0, 60.0)
+    fat = np.clip(food_df["Fats (g)"].to_numpy(dtype=np.float64), 0.0, 60.0)
+    sugar = np.clip(food_df["Free Sugar (g)"].to_numpy(dtype=np.float64), 0.0, 90.0)
+    names_s = food_df["Dish Name"].astype(str).str.lower()
+    net_carbs = np.maximum(0.0, carbs - np.minimum(fiber, carbs * 0.45))
+
+    # Calibrate per-dish GI tier from Free Sugar ratio, Fiber ratio, and Indian dish taxonomy
+    total_c = np.maximum(1.0, carbs)
+    fiber_ratio = fiber / total_c
+    sugar_ratio = sugar / total_c
+    is_high_kw = names_s.str.contains(r"rice|biryani|puri|jalebi|halwa|jamun|naan|parotta|pulao|kheer", regex=True).to_numpy()
+    is_low_kw = names_s.str.contains(r"salad|ragi|sprout|egg|paneer|soup|sundal|buttermilk", regex=True).to_numpy()
+    gi = np.where(
+        (sugar_ratio >= 0.30) | is_high_kw | ((net_carbs >= 35.0) & (fiber_ratio < 0.12)),
+        3.0,
+        np.where(
+            (net_carbs <= 8.0) | (fiber_ratio >= 0.22) | is_low_kw,
+            1.0,
+            2.0,
+        ),
+    )
+
+    act_path = repo_root / "activity dataset" / "walking_running_cycling.csv"
+    if not act_path.exists():
+        raise FileNotFoundError(f"Activity dataset not found at {act_path}")
+    act_df = pd.read_csv(act_path).fillna({"met_value": 3.5})
+    walk_rows = act_df[act_df["activity_category"].astype(str).str.lower() == "walking"]
+    walk_mets = np.clip((walk_rows["met_value"] if len(walk_rows) else act_df["met_value"]).to_numpy(dtype=np.float64), 2.0, 6.5)
+
+    return net_carbs, protein, fat, gi, walk_mets, np.array([len(food_df), len(act_df)], dtype=int)
+
+
+def sample_plates_from_csv(
+    rng: np.random.Generator,
+    dish_net_carbs: np.ndarray,
+    dish_protein: np.ndarray,
+    dish_fat: np.ndarray,
+    dish_gi: np.ndarray,
+    n_plates: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Assembles realistic 1-to-3 dish Indian meal plates from Indian_Food_Nutrition_Processed.csv."""
+    n_dishes = len(dish_net_carbs)
+    p_carbs = np.zeros(n_plates, dtype=np.float64)
+    p_prot = np.zeros(n_plates, dtype=np.float64)
+    p_fat = np.zeros(n_plates, dtype=np.float64)
+    p_gi = np.zeros(n_plates, dtype=np.float64)
+
+    low_carb_idx = np.where(dish_net_carbs <= 8.0)[0]
+    heavy_idx = np.where(dish_net_carbs >= 24.0)[0]
+
+    for i in range(n_plates):
+        regime = rng.random()
+        if regime < 0.14 and len(low_carb_idx):
+            # Very low-carb / protein-heavy plates (eggs, paneer, salads)
+            idx = rng.choice(low_carb_idx, size=int(rng.integers(1, 3)), replace=True)
+            scale = rng.uniform(0.8, 1.8)
+        elif regime > 0.72 and len(heavy_idx):
+            # High-carb Indian meals (biryani, rice meals, sweets + sides)
+            idx = rng.choice(heavy_idx, size=int(rng.integers(2, 4)), replace=True)
+            scale = rng.uniform(1.1, 2.3)
+        else:
+            # Typical 1-3 dish Indian meal (e.g. Idli+Sambar, Chapati+Dal+Sabzi)
+            idx = rng.integers(0, n_dishes, size=int(rng.integers(1, 4)))
+            scale = rng.uniform(0.9, 2.1)
+
+        c_arr = dish_net_carbs[idx] * scale
+        pr_arr = dish_protein[idx] * scale
+        fa_arr = dish_fat[idx] * scale
+        gi_arr = dish_gi[idx]
+
+        tot_c = float(np.sum(c_arr))
+        p_carbs[i] = float(np.clip(tot_c, 0.0, 160.0))
+        p_prot[i] = float(np.clip(np.sum(pr_arr), 0.0, 80.0))
+        p_fat[i] = float(np.clip(np.sum(fa_arr), 0.0, 70.0))
+        if tot_c > 0.5:
+            p_gi[i] = float(np.round(np.sum(gi_arr * c_arr) / tot_c))
+        else:
+            p_gi[i] = 1.0
+        p_gi[i] = float(np.clip(p_gi[i], 1.0, 3.0))
+
+    return p_carbs, p_prot, p_fat, p_gi
 
 
 def compute_physiological_peak(
@@ -70,17 +167,19 @@ def compute_physiological_peak(
     return np.clip(np.maximum(floor, unwalked_peak - walk_reduction), 68.0, 350.0)
 
 
-def generate_postprandial_cohort(n_samples: int = 32000, seed: int = 42) -> tuple[np.ndarray, np.ndarray]:
-    """Builds a stratified cohort + paired walk-sweep grid so walk curves stay accurate and smooth."""
+def generate_postprandial_cohort(n_samples: int = 32000, seed: int = 42) -> tuple[np.ndarray, np.ndarray, dict[str, int]]:
+    """Builds a dataset-grounded Indian meal cohort + paired 5-min walk trajectories from Compendium METs."""
     rng = np.random.default_rng(seed)
+    repo_root = Path(__file__).resolve().parent.parent
+    dish_net_carbs, dish_protein, dish_fat, dish_gi, walk_mets, counts = load_indian_meal_and_activity_pools(repo_root)
 
-    # Split dataset: 60% stratified random patient-meal cases + 40% paired 5-min walk trajectories
+    # Split dataset: 60% stratified random Indian plates + 40% paired 5-min walk trajectories
     n_sweep_profiles = int((n_samples * 0.40) // 13)
     walk_grid = np.arange(0, 65, 5, dtype=np.float64)
     n_sweep = n_sweep_profiles * len(walk_grid)
     n_rand = n_samples - n_sweep
 
-    # 1) Stratified random part (cover normal, zero-carb, moderate, heavy high-GI, and hyperglycemic)
+    # 1) Stratified random part grounded on Indian_Food_Nutrition_Processed.csv
     rand_baseline = np.concatenate([
         rng.uniform(68.0, 115.0, n_rand // 4),
         rng.uniform(110.0, 165.0, n_rand // 2),
@@ -88,18 +187,10 @@ def generate_postprandial_cohort(n_samples: int = 32000, seed: int = 42) -> tupl
     ])
     rng.shuffle(rand_baseline)
 
-    n_zero_carb = n_rand // 8
-    rand_carbs = np.concatenate([
-        rng.uniform(0.0, 12.0, n_zero_carb),
-        np.clip(rng.gamma(3.0, 17.0, n_rand - n_zero_carb), 5.0, 150.0),
-    ])
-    rng.shuffle(rand_carbs)
-
-    rand_protein = np.clip(rng.gamma(2.5, 9.0, n_rand), 0.0, 80.0)
-    rand_fat = np.clip(rng.gamma(2.2, 7.5, n_rand), 0.0, 70.0)
-    rand_gi = rng.choice([1.0, 2.0, 3.0], size=n_rand, p=[0.28, 0.42, 0.30])
+    rand_carbs, rand_protein, rand_fat, rand_gi = sample_plates_from_csv(
+        rng, dish_net_carbs, dish_protein, dish_fat, dish_gi, n_rand
+    )
     rand_med = rng.choice([0.0, 1.0], size=n_rand, p=[0.30, 0.70])
-    # Mix exact 5-minute walk increments with continuous times
     n_discrete_walk = int(n_rand * 0.70)
     rand_walk = np.concatenate([
         rng.choice(walk_grid, size=n_discrete_walk),
@@ -108,17 +199,11 @@ def generate_postprandial_cohort(n_samples: int = 32000, seed: int = 42) -> tupl
     rng.shuffle(rand_walk)
     rand_bmi = np.clip(rng.normal(26.5, 4.5, n_rand), 16.0, 44.0)
 
-    # 2) Paired walk-trajectory part: hold all meal/patient features constant across walk_grid
+    # 2) Paired walk-trajectory part: sample Indian plates and sweep walk 0..60m
     p_baseline = rng.uniform(75.0, 240.0, n_sweep_profiles)
-    n_p_zero = max(1, n_sweep_profiles // 10)
-    p_carbs = np.concatenate([
-        rng.uniform(0.0, 10.0, n_p_zero),
-        rng.uniform(10.0, 135.0, n_sweep_profiles - n_p_zero),
-    ])
-    rng.shuffle(p_carbs)
-    p_protein = rng.uniform(1.0, 70.0, n_sweep_profiles)
-    p_fat = rng.uniform(0.0, 60.0, n_sweep_profiles)
-    p_gi = rng.choice([1.0, 2.0, 3.0], size=n_sweep_profiles)
+    p_carbs, p_protein, p_fat, p_gi = sample_plates_from_csv(
+        rng, dish_net_carbs, dish_protein, dish_fat, dish_gi, n_sweep_profiles
+    )
     p_med = rng.choice([0.0, 1.0], size=n_sweep_profiles, p=[0.35, 0.65])
     p_bmi = np.clip(rng.normal(26.5, 4.5, n_sweep_profiles), 16.0, 44.0)
 
@@ -155,9 +240,11 @@ def generate_postprandial_cohort(n_samples: int = 32000, seed: int = 42) -> tupl
     y_clean = compute_physiological_peak(
         X[:, 0], X[:, 1], X[:, 2], X[:, 3], X[:, 4], X[:, 5], X[:, 6], X[:, 7]
     )
-    # Minimal biological measurement jitter so ensemble generalizes cleanly without jagged cliffs
-    y = np.clip(y_clean + rng.normal(0.0, 0.6, len(y_clean)), 68.0, 350.0)
-    return X, np.round(y, 2)
+    # Empirical walking MET adjustment sampled around Compendium walking intensities
+    met_samples = rng.choice(walk_mets, size=len(y_clean), replace=True)
+    met_jitter = np.where(X[:, 6] > 0, (met_samples - float(np.mean(walk_mets))) * 0.35, 0.0)
+    y = np.clip(y_clean - met_jitter + rng.normal(0.0, 0.55, len(y_clean)), 68.0, 350.0)
+    return X, np.round(y, 2), {"indian_foods": int(counts[0]), "compendium_activities": int(counts[1]), "walking_mets": len(walk_mets)}
 
 
 def _fmt_num(val: float, decimals: int = 3) -> str:
@@ -193,7 +280,16 @@ def export_tree_to_compact_php(tree: Any) -> str:
     return recurse(0)
 
 
-def build_php_class(reg: RandomForestRegressor, r2_val: float, mae_val: float) -> str:
+def build_php_class(
+    reg: RandomForestRegressor,
+    r2_val: float,
+    mae_val: float,
+    ds_meta: dict[str, int] | None = None,
+) -> str:
+    m = ds_meta or {}
+    n_foods = int(m.get("indian_foods", 1014))
+    n_acts = int(m.get("compendium_activities", 203))
+    n_walk = int(m.get("walking_mets", 93))
     n_trees = len(reg.estimators_)
     tree_methods = []
     for idx, est in enumerate(reg.estimators_):
@@ -208,7 +304,8 @@ def build_php_class(reg: RandomForestRegressor, r2_val: float, mae_val: float) -
     return f"""<?php
 /**
  * Auto-generated Native PHP Random Forest Regressor for Pre-Meal Spike Prediction.
- * Trained by ai_service/train_rf.py ({n_trees} trees, R2={r2_str}, Test MAE={mae_str} mg/dL).
+ * Trained by ai_service/train_rf.py ({n_trees} trees, R2={r2_str}, Test MAE={mae_str} mg/dL)
+ * using {n_foods} Indian foods & {n_acts} Compendium activities ({n_walk} walking METs).
  * Runs in pure compiled PHP AST without Python or external HTTP latency.
  */
 class PreMealSpikePredictor
@@ -217,6 +314,9 @@ class PreMealSpikePredictor
     public const N_TREES = {n_trees};
     public const TEST_R2 = {r2_str};
     public const TEST_MAE = {mae_str};
+    public const DATASET_INDIAN_FOODS = {n_foods};
+    public const DATASET_COMPENDIUM_ACTIVITIES = {n_acts};
+    public const DATASET_WALKING_METS = {n_walk};
 
     private function evaluateDelta(array $x): float
     {{
@@ -335,7 +435,12 @@ class PreMealSpikePredictor
 """
 
 
-def build_json_forest(reg: RandomForestRegressor, r2_val: float, mae_val: float) -> dict[str, Any]:
+def build_json_forest(
+    reg: RandomForestRegressor,
+    r2_val: float,
+    mae_val: float,
+    ds_meta: dict[str, int] | None = None,
+) -> dict[str, Any]:
     """Exports the fitted forest as lightweight pure-Python JSON arrays."""
     trees = []
     for est in reg.estimators_:
@@ -352,6 +457,7 @@ def build_json_forest(reg: RandomForestRegressor, r2_val: float, mae_val: float)
         "model_version": f"rf_v2_{len(trees)}l{DEFAULT_MAX_LEAF_NODES}_delta",
         "prediction_mode": "baseline_plus_rf_delta",
         "feature_names": FEATURE_NAMES,
+        "datasets_used": ds_meta or {},
         "n_trees": len(trees),
         "test_r2": round(float(r2_val), 4),
         "test_mae": round(float(mae_val), 3),
@@ -366,7 +472,7 @@ def train_and_export(
     min_samples_leaf: int = DEFAULT_MIN_SAMPLES_LEAF,
     seed: int = 42,
 ) -> tuple[RandomForestRegressor, float, float]:
-    X, y_peak = generate_postprandial_cohort(n_samples=n_samples, seed=seed)
+    X, y_peak, ds_meta = generate_postprandial_cohort(n_samples=n_samples, seed=seed)
     # Train RF on net glycemic excursion (delta = projected_peak - baseline_glucose)
     # so tree capacity focuses on meal/walk/BMI/medication physiology rather than repeating 1:1 baseline bins
     y_delta = y_peak - X[:, 0]
@@ -392,6 +498,7 @@ def train_and_export(
     rmse = float(root_mean_squared_error(yp_test, preds_peak))
 
     print(
+        f"Loaded datasets -> Indian Foods: {ds_meta['indian_foods']} dishes | Compendium Activities: {ds_meta['compendium_activities']} ({ds_meta['walking_mets']} walking)\n"
         f"RF Trained ({n_estimators} trees, max_leaf_nodes={max_leaf_nodes}, samples={len(X_train)} train / {len(X_test)} test)"
         f" -> R2={r2:.5f}, MAE={mae:.3f} mg/dL, RMSE={rmse:.3f} mg/dL"
     )
@@ -401,7 +508,7 @@ def train_and_export(
     diet_dir = repo_root / "diet"
 
     # 1) Compile compact native PHP predictor
-    php_code = build_php_class(reg, r2, mae)
+    php_code = build_php_class(reg, r2, mae, ds_meta)
     php_out = diet_dir / "PreMealSpikePredictor.php"
     php_out.write_text(php_code, encoding="utf-8")
     print(f"Exported native PHP RF -> {php_out} ({len(php_code):,} bytes)")
@@ -414,7 +521,7 @@ def train_and_export(
         print(f"Synced native PHP RF -> {outer_php_out}")
 
     # 2) Export compact JSON forest for ai_service/main.py
-    json_forest = build_json_forest(reg, r2, mae)
+    json_forest = build_json_forest(reg, r2, mae, ds_meta)
     json_out = ai_dir / "pre_meal_rf_model.json"
     json_out.write_text(json.dumps(json_forest, separators=(",", ":")), encoding="utf-8")
     print(f"Exported JSON RF bundle -> {json_out} ({json_out.stat().st_size:,} bytes)")
